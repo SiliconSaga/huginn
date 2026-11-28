@@ -93,15 +93,21 @@ class Core:
     def _change(self, role: str, adapter, op: str, params: dict):
         dry_run = params.pop("dry_run", False)
         key = params.pop("idempotency_key", None)
-        if not isinstance(dry_run, bool):
-            raise HuginnError("bad_request", "'dry_run' must be true or false")
-        if key is not None and (not isinstance(key, str) or not key):
-            raise HuginnError("bad_request", "'idempotency_key' must be a non-empty string")
         record = {"token": role, "adapter": adapter.name, "op": op, **adapter.describe(op, params)}
 
+        # Every attempt leaves a line, so the refusals below are recorded too.
+        # The token is checked first: without it, nothing else about the request matters.
         if role != "write":
             self._audit.append({**record, "result": "denied"})
             raise HuginnError("denied", f"'{op}' changes things and needs the write token")
+        problem = None
+        if not isinstance(dry_run, bool):
+            problem = "'dry_run' must be true or false"
+        elif key is not None and (not isinstance(key, str) or not key):
+            problem = "'idempotency_key' must be a non-empty string"
+        if problem:
+            self._audit.append({**record, "result": "bad_request"})
+            raise HuginnError("bad_request", problem)
 
         # One change at a time: a repeat with the same key must see the first one's result.
         with self._change_lock:
@@ -116,7 +122,9 @@ class Core:
             except HuginnError as error:
                 self._audit.append({**record, "result": error.code})
                 raise
-            self._audit.append({**record, "result": "dry_run" if dry_run else "ok"})
+            # Remembered before the audit line is written: if that write fails, the
+            # change has still happened, and a repeat with the same key must not make it twice.
             if key and not dry_run:
                 self._idempotency.put(stored_key, result)
+            self._audit.append({**record, "result": "dry_run" if dry_run else "ok"})
             return result

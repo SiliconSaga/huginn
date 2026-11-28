@@ -110,7 +110,10 @@ class TasksAdapter:
                 fields["due"] = _due_to_google(params["due"])
             parent = _text(params, "parent", required=False)
             if dry_run:
-                return {"dry_run": True, "would": {"op": op, "list": list_id, "set": fields}}
+                would = {"op": op, "list": list_id, "set": fields}
+                if parent is not None:
+                    would["parent"] = parent
+                return {"dry_run": True, "would": would}
             created = self._api.request(
                 "POST", f"/lists/{quote(list_id, safe='')}/tasks", {"parent": parent}, fields
             )

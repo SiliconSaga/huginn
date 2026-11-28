@@ -55,7 +55,7 @@ The examples in the rest of this page write `huginn` for `.venv\Scripts\huginn`.
 - Writes a launcher for the relay and the manifest that describes it.
 - Registers that manifest where Thunderbird looks for native-messaging programs: a value under `HKCU\Software\Mozilla\NativeMessagingHosts` on Windows, a file in `~/.mozilla/native-messaging-hosts` on Linux.
 
-`huginn uninstall` removes the registration and the secrets, and keeps the logs.
+`huginn uninstall` removes the registration, the secrets and the Google sign-in, and keeps the logs.
 
 State lives in `%LOCALAPPDATA%\huginn` on Windows and `~/.config/huginn` on Linux. Set `HUGINN_HOME` to move it. Wherever it is, `huginn install` first restricts the folder to your account, and stops if it cannot.
 

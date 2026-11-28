@@ -11,8 +11,10 @@ from multiprocessing.connection import Client
 import pytest
 from conftest import FakeMuninn, wait_for
 
+from huginn import link as link_module
 from huginn import state
 from huginn.core import Core
+from huginn.errors import HuginnError
 from huginn.journal import JsonLines
 from huginn.server import make_server
 
@@ -106,10 +108,105 @@ def test_a_replacing_connection_is_vetted_before_it_is_served(mail):
 def test_a_client_that_never_answers_the_secret_check_holds_nobody_up(mail):
     # What another account on the machine could do: open the relay socket and say nothing.
     silent = [Client(state.relay_address(), state.relay_family()) for _ in range(3)]
-    FakeMuninn()
-    assert wait_for(lambda: mail.health()["available"], timeout=3)
-    for conn in silent:
-        conn.close()
+    try:
+        # Connecting is on a thread: were the silent ones in the way, it would never return.
+        connecting = threading.Thread(target=FakeMuninn, daemon=True)
+        connecting.start()
+        connecting.join(3)
+        assert not connecting.is_alive(), "the real relay was kept waiting"
+        assert wait_for(lambda: mail.health()["available"], timeout=3)
+    finally:
+        for conn in silent:
+            conn.close()
+
+
+def test_a_flood_of_silent_clients_is_turned_away_and_the_relay_still_gets_in(mail, monkeypatch):
+    monkeypatch.setattr(link_module, "HANDSHAKE_SECONDS", 0.5)
+    crowd = [
+        Client(state.relay_address(), state.relay_family())
+        for _ in range(link_module.MAX_GREETINGS + 4)
+    ]
+    try:
+        # Once the silent ones have timed out there is room again.
+        assert wait_for(lambda: mail._link._greetings._value == link_module.MAX_GREETINGS)
+        FakeMuninn()
+        assert wait_for(lambda: mail.health()["available"])
+    finally:
+        for conn in crowd:
+            conn.close()
+
+
+def test_a_verdict_on_one_connection_is_never_applied_to_the_next(mail):
+    # The first Muninn is slow to say who it is; a second, over-privileged one
+    # connects meanwhile. Whatever the order, mail must end up refused.
+    release = threading.Event()
+
+    class SlowMuninn(FakeMuninn):
+        def _loop(self):
+            release.wait(5)
+            super()._loop()
+
+    SlowMuninn()
+    second = threading.Thread(
+        target=FakeMuninn, kwargs={"permissions": ["messagesRead", "compose.send"]}, daemon=True
+    )
+    second.start()
+    release.set()
+    second.join(5)
+    assert wait_for(lambda: "compose.send" in mail.health().get("reason", ""))
+    assert mail.health()["available"] is False
+
+
+def test_a_change_with_bad_controls_is_refused_and_recorded(tmp_path):
+    core = Core("read-token", "write-token", JsonLines(tmp_path / "audit.jsonl"))
+    core.add(Recorder())
+    for role, params, code in (
+        ("write-token", {"dry_run": "yes"}, "bad_request"),
+        ("write-token", {"idempotency_key": ""}, "bad_request"),
+        ("read-token", {"dry_run": "yes"}, "denied"),
+    ):
+        with pytest.raises(HuginnError) as caught:
+            core.call(core.role_for(role), "recorder", "thing.change", params)
+        assert caught.value.code == code
+    lines = (tmp_path / "audit.jsonl").read_text().splitlines()
+    results = [json.loads(line)["result"] for line in lines]
+    assert results == ["bad_request", "bad_request", "denied"]
+
+
+def test_a_keyed_change_is_not_repeated_after_the_audit_log_failed(tmp_path, monkeypatch):
+    audit = JsonLines(tmp_path / "audit.jsonl")
+    core = Core("read-token", "write-token", audit, tmp_path / "idempotency.json")
+    recorder = Recorder()
+    core.add(recorder)
+    real_append = audit.append
+
+    def full_disk(entry):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(audit, "append", full_disk)
+    with pytest.raises(OSError):
+        core.call("write", "recorder", "thing.change", {"idempotency_key": "job-1"})
+    monkeypatch.setattr(audit, "append", real_append)
+    assert core.call("write", "recorder", "thing.change", {"idempotency_key": "job-1"}) == {"n": 1}
+    assert recorder.changes == 1
+
+
+class Recorder:
+    name = "recorder"
+    ops = {"thing.change": "write"}
+
+    def __init__(self):
+        self.changes = 0
+
+    def health(self):
+        return {"available": True}
+
+    def describe(self, op, params):
+        return {"ids": [], "target": None}
+
+    def change(self, op, params, dry_run):
+        self.changes += 1
+        return {"n": self.changes}
 
 
 @pytest.fixture

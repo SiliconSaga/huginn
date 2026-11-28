@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from huginn import state
+from huginn.google import CLIENT_FILE, TOKEN_FILE
 
 RELAY_NAME = "huginn_relay"
 # An extension id has the form of an email address but is only a name.
@@ -73,7 +74,10 @@ def install(python: str | None = None) -> list[str]:
 
 
 def uninstall() -> list[str]:
-    """Remove the registration, the launcher and the secrets. Logs and the journal stay."""
+    """Remove the registration, the launcher, the secrets and the Google sign-in.
+
+    Logs and the journal stay.
+    """
     done = []
     home = state.state_dir()
     windows = sys.platform == "win32"
@@ -86,6 +90,9 @@ def uninstall() -> list[str]:
         home / state.READ_TOKEN,
         home / state.WRITE_TOKEN,
         home / state.RELAY_SECRET,
+        # The Google sign-in is a secret too: it keeps working until withdrawn.
+        home / CLIENT_FILE,
+        home / TOKEN_FILE,
     ]
     for path in targets:
         if path.exists():

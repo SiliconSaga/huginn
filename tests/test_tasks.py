@@ -1,4 +1,5 @@
 import json
+import socket
 import time
 import urllib.parse
 import urllib.request
@@ -192,6 +193,13 @@ def test_dry_run_says_what_would_happen_and_changes_nothing(core, google, home):
     assert audit_lines(home)[0]["result"] == "dry_run"
 
 
+def test_dry_run_of_a_subtask_names_its_parent(core, google):
+    params = {"list": "L1", "title": "Measure", "parent": "T9", "dry_run": True}
+    would = core.call("write", "tasks", "tasks.create", params)["would"]
+    assert would["parent"] == "T9"
+    assert google.tasks["L1"] == {}
+
+
 def test_dry_run_still_applies_the_access_rules(core):
     with pytest.raises(HuginnError) as caught:
         core.call("write", "tasks", "tasks.create", {"list": "L2", "title": "x", "dry_run": True})
@@ -254,6 +262,54 @@ def test_a_withdrawn_sign_in_makes_the_adapter_unavailable_with_advice(tasks, go
         tasks.call("lists.list", {})
     assert caught.value.code == "adapter_unavailable"
     assert "huginn auth google" in caught.value.message
+
+
+def test_an_odd_answer_from_google_is_reported_not_crashed_on(tasks, google):
+    for odd in (
+        {"access_token": "a", "expires_in": None},
+        {"access_token": "a", "expires_in": "soon"},
+        {"access_token": 7, "expires_in": 3600},
+        {"access_token": "a", "expires_in": 3600, "scope": ["tasks"]},
+    ):
+        google.token_answer = odd
+        with pytest.raises(HuginnError) as caught:
+            tasks.call("lists.list", {})
+        assert caught.value.code == "source_error"
+
+
+def test_a_renewal_does_not_overwrite_a_sign_in_made_meanwhile(tasks, google, home):
+    newer = {"refresh_token": "refresh-2", "access_token": "newer", "expires_at": time.time() + 900}
+
+    def sign_in_elsewhere():
+        # What `huginn auth google`, run in another terminal, does while Google answers.
+        google.refresh_tokens.add("refresh-2")
+        state.write_private(TOKEN_FILE, json.dumps(newer))
+
+    google.before_token_answer = sign_in_elsewhere
+    assert GoogleAuth(home).access_token() == "newer"
+    assert json.loads((home / TOKEN_FILE).read_text()) == newer
+
+
+def test_a_silent_connection_does_not_hold_up_the_sign_in(google, home):
+    approve = browser_that_approves(google)
+
+    def open_browser(url):
+        port = urllib.parse.urlparse(
+            dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))["redirect_uri"]
+        ).port
+        silent = socket.create_connection(("127.0.0.1", port), timeout=5)
+        silent.sendall(b"G")  # the start of a request that never continues
+        held.append(silent)
+        approve(url)
+
+    held = []
+    auth = GoogleAuth(home)
+    try:
+        auth.sign_in(open_browser=open_browser, timeout=4)
+    finally:
+        for connection in held:
+            connection.close()
+    assert auth.status()["signed_in"] is True
 
 
 def test_health_explains_what_is_missing(home):

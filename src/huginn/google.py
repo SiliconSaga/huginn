@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from huginn import state
@@ -32,6 +32,8 @@ TASKS_SCOPE = "https://www.googleapis.com/auth/tasks"
 # Google withdraws the sign-in of a client left in testing status after this long.
 TESTING_LIFETIME_DAYS = 7
 HTTP_TIMEOUT = 30
+# How long the sign-in's local listener waits on one quiet browser connection.
+CALLBACK_IO_SECONDS = 5
 
 
 def _http(request: urllib.request.Request) -> tuple[int, dict]:
@@ -98,27 +100,35 @@ class GoogleAuth:
 
     def access_token(self, force_refresh: bool = False) -> str:
         with self._lock:
-            token = self.token()
-            if token is None:
-                raise HuginnError(
-                    "adapter_unavailable", "not signed in to Google; run `huginn auth google`"
-                )
-            fresh = token.get("expires_at", 0) - 60 > time.time()
-            if fresh and token.get("access_token") and not force_refresh:
-                return token["access_token"]
-            client = self.client()
-            answer = self._token_request(
-                client,
-                {"grant_type": "refresh_token", "refresh_token": token["refresh_token"]},
+            return self._access_token(force_refresh)
+
+    def _access_token(self, force_refresh: bool, retried: bool = False) -> str:
+        token = self.token()
+        if token is None:
+            raise HuginnError(
+                "adapter_unavailable", "not signed in to Google; run `huginn auth google`"
             )
-            token.update(
-                access_token=answer["access_token"],
-                expires_at=time.time() + int(answer.get("expires_in", 3600)),
-            )
-            self._save(token)
+        fresh = token.get("expires_at", 0) - 60 > time.time()
+        if fresh and token.get("access_token") and not force_refresh:
             return token["access_token"]
+        answer = self._token_request(
+            self.client(),
+            {"grant_type": "refresh_token", "refresh_token": token["refresh_token"]},
+        )
+        # `huginn auth google` runs as a separate program and may have stored a
+        # new sign-in while Google was answering. That one wins: saving this
+        # renewal over it would put the earlier account back.
+        stored = self.token()
+        if stored is None or stored["refresh_token"] != token["refresh_token"]:
+            if retried:
+                raise HuginnError("adapter_unavailable", "the Google sign-in changed; try again")
+            return self._access_token(force_refresh, retried=True)
+        token.update(access_token=answer["access_token"], expires_at=answer["expires_at"])
+        self._save(token)
+        return token["access_token"]
 
     def _token_request(self, client: dict, fields: dict) -> dict:
+        """Ask Google for tokens. The answer is checked, and gains `expires_at`."""
         fields = {**fields, "client_id": client["client_id"]}
         if client.get("client_secret"):
             fields["client_secret"] = client["client_secret"]
@@ -128,14 +138,28 @@ class GoogleAuth:
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         status, body = _http(request)
-        if status == 200 and body.get("access_token"):
-            return body
-        if body.get("error") == "invalid_grant":
-            raise HuginnError(
-                "adapter_unavailable",
-                "the Google sign-in has expired or was withdrawn; run `huginn auth google`",
-            )
-        raise HuginnError("source_error", f"Google refused the sign-in ({body.get('error')})")
+        if status != 200:
+            if body.get("error") == "invalid_grant":
+                raise HuginnError(
+                    "adapter_unavailable",
+                    "the Google sign-in has expired or was withdrawn; run `huginn auth google`",
+                )
+            raise HuginnError("source_error", f"Google refused the sign-in ({body.get('error')})")
+        # Everything used later is checked here, so an odd answer is reported
+        # as Google's fault and not as a crash further on.
+        lifetime = body.get("expires_in", 3600)
+        well_formed = (
+            isinstance(body.get("access_token"), str)
+            and body["access_token"]
+            and isinstance(lifetime, int)
+            and not isinstance(lifetime, bool)
+            and lifetime > 0
+            and isinstance(body.get("refresh_token", ""), str)
+            and isinstance(body.get("scope", ""), str)
+        )
+        if not well_formed:
+            raise HuginnError("source_error", "Google's sign-in answer was not in the usual form")
+        return {**body, "expires_at": time.time() + lifetime}
 
     def _save(self, token: dict) -> None:
         # Into the same folder the token is read from.
@@ -155,6 +179,8 @@ class GoogleAuth:
         received: dict = {}
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = CALLBACK_IO_SECONDS
+
             def do_GET(self):  # noqa: N802
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 if query.get("state", [""])[0] != expected_state:
@@ -171,7 +197,10 @@ class GoogleAuth:
             def log_message(self, format, *args):  # noqa: A002
                 pass
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
+        # Each connection is handled on its own thread and dropped if it goes
+        # quiet, so one that connects and says nothing cannot hold up the real redirect.
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
         server.timeout = 1.0
         redirect = f"http://127.0.0.1:{server.server_address[1]}"
         url = (
@@ -223,7 +252,7 @@ class GoogleAuth:
             {
                 "refresh_token": answer["refresh_token"],
                 "access_token": answer["access_token"],
-                "expires_at": time.time() + int(answer.get("expires_in", 3600)),
+                "expires_at": answer["expires_at"],
                 "signed_in_at": time.time(),
                 "scope": self._scope,
             }

@@ -4,6 +4,7 @@ import sys
 import pytest
 
 from huginn import install, state
+from huginn.google import CLIENT_FILE, TOKEN_FILE
 from huginn.journal import JsonLines
 
 
@@ -48,9 +49,13 @@ def test_uninstall_removes_secrets_and_registration_but_keeps_logs(clean_home):
     tmp_path, registry = clean_home
     install.install()
     JsonLines(state.state_dir() / "audit.jsonl").append({"result": "denied"})
+    for name in (CLIENT_FILE, TOKEN_FILE):
+        state.write_private(name, "{}")
     install.uninstall()
     assert not manifest_path(tmp_path).exists()
     assert not (state.state_dir() / state.WRITE_TOKEN).exists()
+    assert not (state.state_dir() / CLIENT_FILE).exists()
+    assert not (state.state_dir() / TOKEN_FILE).exists()
     assert (state.state_dir() / "audit.jsonl").exists()
     assert "path" not in registry
 

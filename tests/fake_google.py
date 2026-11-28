@@ -19,6 +19,8 @@ class FakeGoogle:
         self.access_tokens = set()
         self.codes = {}  # code -> challenge
         self.granted_scope = "https://www.googleapis.com/auth/tasks"
+        self.token_answer = None  # set to answer a renewal with something else
+        self.before_token_answer = None  # set to run something while a renewal is in flight
         self._next = 1
         fake = self
 
@@ -120,8 +122,10 @@ class FakeGoogle:
         if form.get("grant_type") == "refresh_token":
             if form.get("refresh_token") not in self.refresh_tokens:
                 return self._send(handler, 400, {"error": "invalid_grant"})
+            if self.before_token_answer is not None:
+                self.before_token_answer()
             answer = {"access_token": self.new_access_token(), "expires_in": 3600}
-            return self._send(handler, 200, answer)
+            return self._send(handler, 200, self.token_answer or answer)
         challenge = self.codes.pop(form.get("code"), None)
         digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
         if challenge != base64.urlsafe_b64encode(digest).rstrip(b"=").decode():
