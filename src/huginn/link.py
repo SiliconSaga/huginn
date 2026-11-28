@@ -10,6 +10,8 @@ One Muninn is connected at a time. A new connection replaces the old one.
 
 import itertools
 import json
+import os
+import socket
 import threading
 import time
 from multiprocessing import AuthenticationError
@@ -55,6 +57,8 @@ class MuninnLink:
         self._stopped = threading.Event()
 
     def start(self) -> None:
+        if self._family == "AF_UNIX":
+            self._clear_stale_socket()
         self._listener = Listener(self._address, self._family, authkey=self._secret)
         threading.Thread(target=self._accept_loop, name="huginn-link-accept", daemon=True).start()
 
@@ -69,6 +73,21 @@ class MuninnLink:
                 self._listener.close()
             except OSError:
                 pass
+
+    def _clear_stale_socket(self) -> None:
+        """Remove a socket file left by a Huginn that died; refuse to replace a live one."""
+        if not os.path.exists(self._address):
+            return
+        probe = socket.socket(socket.AF_UNIX)
+        try:
+            probe.settimeout(1.0)
+            probe.connect(self._address)
+        except OSError:
+            os.unlink(self._address)
+        else:
+            raise HuginnError("adapter_unavailable", "another Huginn is already running")
+        finally:
+            probe.close()
 
     @property
     def connected(self) -> bool:
@@ -85,16 +104,27 @@ class MuninnLink:
         if len(payload) > MAX_REQUEST_BYTES:
             raise HuginnError("too_large", "the request is too large to pass to Thunderbird")
         waiter = _Waiter()
-        self._pending[request_id] = waiter
+        late = HuginnError("timeout", f"Muninn did not answer '{op}' within {timeout:g} s")
+        deadline = time.monotonic() + timeout
+        # One deadline covers waiting for the line, sending and the answer. A send
+        # that is itself stuck (the relay stopped reading) holds the line, and the
+        # requests behind it time out here.
+        if not self._send_lock.acquire(timeout=timeout):
+            raise late
         try:
-            with self._send_lock:
-                conn.send_bytes(payload)
+            with self._state_lock:
+                if self._conn is not conn:
+                    raise HuginnError("adapter_unavailable", "the connection to Muninn dropped")
+                self._pending[request_id] = waiter
+            conn.send_bytes(payload)
         except (OSError, ValueError):
             self._pending.pop(request_id, None)
             raise HuginnError("adapter_unavailable", "the connection to Muninn dropped") from None
-        if not waiter.event.wait(timeout):
+        finally:
+            self._send_lock.release()
+        if not waiter.event.wait(max(0.0, deadline - time.monotonic())):
             self._pending.pop(request_id, None)
-            raise HuginnError("timeout", f"Muninn did not answer '{op}' within {timeout:g} s")
+            raise late
         if waiter.error is not None:
             raise waiter.error
         return waiter.result
@@ -115,14 +145,27 @@ class MuninnLink:
     def _adopt(self, conn: Connection) -> None:
         with self._state_lock:
             old, self._conn = self._conn, conn
+            self._fail_pending("the connection to Muninn was replaced")
         if old is not None:
             old.close()
-        self._fail_pending("the connection to Muninn was replaced")
+            # What was known about the old Muninn says nothing about the new one.
+            if self.on_disconnect is not None:
+                self.on_disconnect()
         threading.Thread(
             target=self._read_loop, args=(conn,), name="huginn-link-read", daemon=True
         ).start()
         if self.on_connect is not None:
-            self.on_connect()
+            try:
+                self.on_connect()
+            except Exception:  # noqa: BLE001 - a failed greeting must not stop the accept loop
+                self._drop(conn)
+
+    def _drop(self, conn: Connection) -> None:
+        """Close a connection; its read loop then reports the disconnect."""
+        try:
+            conn.close()
+        except OSError:
+            pass
 
     def _read_loop(self, conn: Connection) -> None:
         try:
@@ -141,10 +184,9 @@ class MuninnLink:
                 current = self._conn is conn
                 if current:
                     self._conn = None
-            if current:
-                self._fail_pending("the connection to Muninn dropped")
-                if self.on_disconnect is not None and not self._stopped.is_set():
-                    self.on_disconnect()
+                    self._fail_pending("the connection to Muninn dropped")
+            if current and self.on_disconnect is not None and not self._stopped.is_set():
+                self.on_disconnect()
 
     def _dispatch(self, message: dict) -> None:
         if "event" in message:

@@ -1,4 +1,6 @@
 import json
+import os
+import socket
 import sys
 import threading
 import time
@@ -68,6 +70,10 @@ class FakeMuninn:
         self.conn.send_bytes(json.dumps(event).encode())
 
     def close(self):
+        if sys.platform != "win32":
+            # Closing alone does not wake a thread blocked in a read on a Unix socket.
+            with socket.socket(fileno=os.dup(self.conn.fileno())) as raw:
+                raw.shutdown(socket.SHUT_RDWR)
         self.conn.close()
 
 

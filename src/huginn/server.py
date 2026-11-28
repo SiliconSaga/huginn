@@ -14,12 +14,15 @@ from huginn.errors import HuginnError
 
 MAX_BODY_BYTES = 1_000_000
 HOST = "127.0.0.1"
+IDLE_SECONDS = 30
 
 
 def make_server(core: Core, port: int) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         server_version = "huginn"
         protocol_version = "HTTP/1.1"
+        # A client that connects and then says nothing is dropped, not kept forever.
+        timeout = IDLE_SECONDS
 
         def do_GET(self):  # noqa: N802 - the name http.server looks for
             self._handle(self._get)
@@ -44,8 +47,12 @@ def make_server(core: Core, port: int) -> ThreadingHTTPServer:
                 role = core.role_for(self._bearer())
                 self._send(200, action(role))
             except HuginnError as error:
+                # The request body may be unread; a reused connection would parse it
+                # as the start of the next request, so the connection ends here.
+                self.close_connection = True
                 self._send(error.status, error.to_json())
             except Exception:  # noqa: BLE001 - never let a bug print a traceback to a caller
+                self.close_connection = True
                 failure = HuginnError("source_error", "Huginn hit an internal error")
                 self._send(500, failure.to_json())
 
@@ -64,8 +71,9 @@ def make_server(core: Core, port: int) -> ThreadingHTTPServer:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 raise HuginnError("bad_request", "Content-Length is not a number") from None
+            if length < 0:
+                raise HuginnError("bad_request", "Content-Length cannot be negative")
             if length > MAX_BODY_BYTES:
-                self.close_connection = True
                 raise HuginnError("too_large", "the request body is too large")
             if length == 0:
                 return {}
@@ -82,6 +90,8 @@ def make_server(core: Core, port: int) -> ThreadingHTTPServer:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
 

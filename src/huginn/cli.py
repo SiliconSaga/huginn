@@ -96,7 +96,9 @@ def request(method: str, path: str, body: dict | None, *, write: bool, port: int
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=60) as response:  # noqa: S310
+        # No proxy, whatever the environment says: the token must not leave this machine.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with direct.open(req, timeout=60) as response:
             return response.status, json.load(response)
     except urllib.error.HTTPError as error:
         return error.code, json.load(error)

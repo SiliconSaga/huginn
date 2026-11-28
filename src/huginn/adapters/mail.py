@@ -70,9 +70,16 @@ class MailAdapter:
             return
         with self._lock:
             down_since = self._down_since or self._journal.last_at
+            # Mail that arrived while nothing was listening was never reported. The
+            # marker is written before mail is served, so it always precedes the
+            # arrivals of this connection; if it cannot be written, mail stays off.
+            try:
+                self._journal.append({"kind": "gap", "down_since": down_since})
+            except OSError as error:
+                self._available, self._muninn = False, info
+                self._reason = f"the arrival journal cannot be written: {error.strerror}"
+                return
             self._available, self._reason, self._muninn = True, None, info
-        # Mail that arrived while nothing was listening was never reported.
-        self._journal.append({"kind": "gap", "down_since": down_since})
 
     def on_disconnect(self) -> None:
         with self._lock:
@@ -88,9 +95,13 @@ class MailAdapter:
         arrivals = message.get("messages")
         if not isinstance(arrivals, list):
             return
-        for item in arrivals:
-            if isinstance(item, dict):
-                self._journal.append(self._arrival_entry(item))
+        try:
+            for item in arrivals:
+                if isinstance(item, dict):
+                    self._journal.append(self._arrival_entry(item))
+        except OSError as error:
+            # An arrival that cannot be recorded is a gap; say so rather than go on silently.
+            self._set_unavailable(f"the arrival journal cannot be written: {error.strerror}")
 
     # -- called by the core -------------------------------------------------
 

@@ -42,8 +42,12 @@ def install(python: str | None = None) -> list[str]:
     """Do the whole install and return a line per thing done."""
     done = []
     home = state.ensure_state_dir()
+    # Before any secret is written: nothing goes into a folder others can read.
+    state.make_private(home)
+    done.append(f"private   {home}")
     for name in (state.READ_TOKEN, state.WRITE_TOKEN, state.RELAY_SECRET):
-        if (home / name).exists():
+        kept = (home / name).exists() and (home / name).read_text(encoding="utf-8").strip()
+        if kept:
             done.append(f"kept      {home / name}")
         else:
             state.write_secret(name)

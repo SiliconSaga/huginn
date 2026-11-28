@@ -11,7 +11,7 @@ def now_iso() -> str:
 
 
 class JsonLines:
-    """A file of one JSON object per line, each given a running number `n`."""
+    """A file of one JSON object per line, each given a running number `n` and a time `at`."""
 
     def __init__(self, path: Path):
         self._path = path
@@ -32,12 +32,21 @@ class JsonLines:
 
     def append(self, entry: dict) -> dict:
         with self._lock:
-            self._last += 1
-            self._last_at = now_iso()
-            record = {"n": self._last, "at": self._last_at, **entry}
+            # The number and time are the journal's own; an entry cannot override them.
+            record = {**entry, "n": self._last + 1, "at": now_iso()}
+            line = json.dumps(record, ensure_ascii=False) + "\n"
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            with self._path.open("a+b") as handle:
+                # A write cut short earlier leaves a line with no end; finish it so
+                # this record starts on a line of its own.
+                handle.seek(0, 2)
+                if handle.tell() > 0:
+                    handle.seek(-1, 2)
+                    if handle.read(1) != b"\n":
+                        handle.write(b"\n")
+                handle.write(line.encode("utf-8"))
+            # Only a record that reached the file counts.
+            self._last, self._last_at = record["n"], record["at"]
             return record
 
     def after(self, number: int, limit: int) -> list[dict]:

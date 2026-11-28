@@ -9,6 +9,7 @@ with mode 0600.
 import getpass
 import os
 import secrets
+import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -53,18 +54,51 @@ def relay_family() -> str:
     return "AF_PIPE" if sys.platform == "win32" else "AF_UNIX"
 
 
+def make_private(path: Path) -> None:
+    """Make a directory readable by the owner's account only, or raise OSError.
+
+    The default location on Windows already is; this matters when HUGINN_HOME
+    points somewhere that inherits a wider access list.
+    """
+    if sys.platform != "win32":
+        path.chmod(0o700)
+        return
+    domain, user = os.environ.get("USERDOMAIN"), getpass.getuser()
+    account = f"{domain}\\{user}" if domain else user
+    icacls = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe"
+    # Drop inherited entries, then grant this account full control of the folder and all in it.
+    done = subprocess.run(  # noqa: S603 - fixed program, no shell
+        [str(icacls), str(path), "/inheritance:r", "/grant:r", f"{account}:(OI)(CI)F"],
+        capture_output=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise OSError(f"could not restrict access to {path}")
+
+
+def write_private(name: str, text: str) -> Path:
+    """Store text in a file only the owner's account can read, replacing any earlier one.
+
+    The text is written to a temporary file and moved into place, so a write
+    that is cut short never leaves an empty or partial file under the real name.
+    """
+    path = ensure_state_dir() / name
+    temporary = path.with_name(path.name + ".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+    return path
+
+
 def write_secret(name: str) -> Path:
     """Generate a new secret and store it, replacing any earlier one."""
-    path = ensure_state_dir() / name
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="ascii") as handle:
-        handle.write(secrets.token_urlsafe(32))
-    return path
+    return write_private(name, secrets.token_urlsafe(32))
 
 
 def ensure_secret(name: str) -> Path:
     path = state_dir() / name
-    if not path.exists():
+    if not path.exists() or not path.read_text(encoding="utf-8").strip():
         write_secret(name)
     return path
 
