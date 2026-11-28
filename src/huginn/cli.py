@@ -1,0 +1,190 @@
+"""The `huginn` command: run the service, install it, and call it.
+
+huginn install                      tokens, relay secret, relay registration
+huginn serve                        run the service in the foreground
+huginn health                       what is up
+huginn call mail messages.search account=account1 subject=invoice
+huginn call mail messages.get --json '{"account": "account1", "message_id": "<a@b>"}'
+huginn token read                   print a token, for a script to use
+huginn uninstall
+"""
+
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.request
+
+from huginn import __version__, install, state
+from huginn.adapters.mail import MailAdapter
+from huginn.core import Core
+from huginn.journal import JsonLines
+from huginn.link import MuninnLink
+from huginn.server import HOST, make_server
+
+
+def build_core(config: state.Config) -> tuple[Core, MuninnLink | None]:
+    home = state.ensure_state_dir()
+    core = Core(
+        state.read_secret(state.READ_TOKEN),
+        state.read_secret(state.WRITE_TOKEN),
+        JsonLines(home / "audit.jsonl"),
+    )
+    link = None
+    if config.adapter_enabled("mail"):
+        secret = state.read_secret(state.RELAY_SECRET).encode("ascii")
+        link = MuninnLink(state.relay_address(), state.relay_family(), secret)
+        mail = MailAdapter(link, JsonLines(home / "mail-arrivals.jsonl"))
+        link.on_connect = mail.on_connect
+        link.on_disconnect = mail.on_disconnect
+        link.on_event = mail.on_event
+        core.add(mail)
+    return core, link
+
+
+def cmd_serve(args) -> int:
+    config = state.load_config()
+    port = args.port or config.port
+    try:
+        core, link = build_core(config)
+    except FileNotFoundError:
+        print("huginn is not installed for this user; run `huginn install` first", file=sys.stderr)
+        return 1
+    server = make_server(core, port)
+    if link is not None:
+        link.start()
+    print(f"huginn {__version__} listening on http://{HOST}:{port}", file=sys.stderr)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if link is not None:
+            link.stop()
+        server.server_close()
+    return 0
+
+
+def cmd_install(args) -> int:
+    for line in install.install():
+        print(line)
+    print("\nNext: run `huginn serve`, then start Thunderbird with Muninn loaded.")
+    return 0
+
+
+def cmd_uninstall(args) -> int:
+    for line in install.uninstall():
+        print(line)
+    return 0
+
+
+def cmd_token(args) -> int:
+    name = state.READ_TOKEN if args.role == "read" else state.WRITE_TOKEN
+    print(state.read_secret(name))
+    return 0
+
+
+def request(method: str, path: str, body: dict | None, *, write: bool, port: int | None):
+    """Call the running service. Returns (http status, parsed JSON)."""
+    port = port or state.load_config().port
+    token = state.read_secret(state.WRITE_TOKEN if write else state.READ_TOKEN)
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(  # noqa: S310 - the address is fixed to 127.0.0.1
+        f"http://{HOST}:{port}{path}",
+        data=data,
+        method=method,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        # No proxy, whatever the environment says: the token must not leave this machine.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with direct.open(req, timeout=60) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as error:
+        return error.code, json.load(error)
+
+
+def _print_result(status: int, payload) -> int:
+    json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
+    sys.stdout.write("\n")
+    return 0 if status == 200 else 1
+
+
+def _unreachable() -> int:
+    print("huginn is not running; start it with `huginn serve`", file=sys.stderr)
+    return 2
+
+
+def cmd_health(args) -> int:
+    try:
+        return _print_result(*request("GET", "/v1/health", None, write=False, port=args.port))
+    except urllib.error.URLError:
+        return _unreachable()
+
+
+def parse_params(args) -> dict:
+    params = json.loads(args.json) if args.json else {}
+    if not isinstance(params, dict):
+        raise ValueError("--json must be a JSON object")
+    for pair in args.params:
+        key, sep, value = pair.partition("=")
+        if not sep:
+            raise ValueError(f"expected key=value, got '{pair}'")
+        try:
+            params[key] = json.loads(value)
+        except ValueError:
+            params[key] = value
+    return params
+
+
+def cmd_call(args) -> int:
+    try:
+        params = parse_params(args)
+    except ValueError as error:
+        print(f"huginn: {error}", file=sys.stderr)
+        return 1
+    path = f"/v1/{args.adapter}/{args.op.replace('.', '/')}"
+    try:
+        return _print_result(*request("POST", path, params, write=args.write, port=args.port))
+    except urllib.error.URLError:
+        return _unreachable()
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(prog="huginn", description=__doc__.splitlines()[0])
+    parser.add_argument("--version", action="version", version=f"huginn {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    serve = sub.add_parser("serve", help="run the service in the foreground")
+    serve.add_argument("--port", type=int)
+    serve.set_defaults(run=cmd_serve)
+
+    sub.add_parser("install", help="generate tokens and register the relay").set_defaults(
+        run=cmd_install
+    )
+    sub.add_parser("uninstall", help="remove the registration and the secrets").set_defaults(
+        run=cmd_uninstall
+    )
+
+    token = sub.add_parser("token", help="print a token")
+    token.add_argument("role", choices=["read", "write"])
+    token.set_defaults(run=cmd_token)
+
+    health = sub.add_parser("health", help="ask the running service what is up")
+    health.add_argument("--port", type=int)
+    health.set_defaults(run=cmd_health)
+
+    call = sub.add_parser("call", help="run one adapter operation")
+    call.add_argument("adapter")
+    call.add_argument("op", help="for example messages.search")
+    call.add_argument("params", nargs="*", help="key=value pairs; values are read as JSON if valid")
+    call.add_argument("--json", help="the parameters as one JSON object")
+    call.add_argument("--write", action="store_true", help="use the write token")
+    call.add_argument("--port", type=int)
+    call.set_defaults(run=cmd_call)
+
+    args = parser.parse_args(argv)
+    return args.run(args)
