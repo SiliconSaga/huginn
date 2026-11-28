@@ -18,6 +18,10 @@ class JsonLines:
         self._lock = threading.Lock()
         self._last = 0
         self._last_at: str | None = None
+        self._reload()
+
+    def _reload(self) -> None:
+        self._last, self._last_at = 0, None
         for entry in self._read():
             self._last = entry["n"]
             self._last_at = entry.get("at")
@@ -35,16 +39,25 @@ class JsonLines:
             # The number and time are the journal's own; an entry cannot override them.
             record = {**entry, "n": self._last + 1, "at": now_iso()}
             line = json.dumps(record, ensure_ascii=False) + "\n"
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a+b") as handle:
-                # A write cut short earlier leaves a line with no end; finish it so
-                # this record starts on a line of its own.
-                handle.seek(0, 2)
-                if handle.tell() > 0:
-                    handle.seek(-1, 2)
-                    if handle.read(1) != b"\n":
-                        handle.write(b"\n")
-                handle.write(line.encode("utf-8"))
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                with self._path.open("a+b") as handle:
+                    # A write cut short earlier leaves a line with no end; finish it
+                    # so this record starts on a line of its own.
+                    handle.seek(0, 2)
+                    if handle.tell() > 0:
+                        handle.seek(-1, 2)
+                        if handle.read(1) != b"\n":
+                            handle.write(b"\n")
+                    handle.write(line.encode("utf-8"))
+            except OSError:
+                # The record may or may not have reached the file whole; the file
+                # decides what the next number is.
+                try:
+                    self._reload()
+                except OSError:
+                    pass
+                raise
             # Only a record that reached the file counts.
             self._last, self._last_at = record["n"], record["at"]
             return record
@@ -62,10 +75,12 @@ class JsonLines:
     def _read(self):
         if not self._path.exists():
             return
-        with self._path.open(encoding="utf-8") as handle:
-            for line in handle:
+        # Read as bytes and decode line by line, so one damaged line is skipped
+        # and does not stop the rest from being read.
+        with self._path.open("rb") as handle:
+            for raw in handle:
                 try:
-                    entry = json.loads(line)
+                    entry = json.loads(raw.decode("utf-8"))
                 except ValueError:
                     continue
                 if isinstance(entry, dict) and isinstance(entry.get("n"), int):

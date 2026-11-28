@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import socket
+import stat
 import threading
 import time
 from multiprocessing import AuthenticationError
@@ -76,13 +77,22 @@ class MuninnLink:
 
     def _clear_stale_socket(self) -> None:
         """Remove a socket file left by a Huginn that died; refuse to replace a live one."""
-        if not os.path.exists(self._address):
+        try:
+            mode = os.stat(self._address).st_mode
+        except FileNotFoundError:
             return
+        if not stat.S_ISSOCK(mode):
+            raise HuginnError(
+                "adapter_unavailable",
+                f"{self._address} exists and is not a socket; not replacing it",
+            )
         probe = socket.socket(socket.AF_UNIX)
         try:
             probe.settimeout(1.0)
             probe.connect(self._address)
-        except OSError:
+        except ConnectionRefusedError:
+            # Nothing is listening: the file is left over. Any other failure
+            # proves nothing, and is raised rather than acted on.
             os.unlink(self._address)
         else:
             raise HuginnError("adapter_unavailable", "another Huginn is already running")

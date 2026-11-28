@@ -3,6 +3,8 @@
 import http.client
 import json
 import socket
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -38,6 +40,31 @@ def test_a_failed_write_does_not_advance_the_number(tmp_path):
     with pytest.raises(OSError):
         journal.append({"kind": "x"})
     assert journal.last_number == 0 and journal.last_at is None
+
+
+def test_a_line_that_is_not_valid_text_is_skipped_alone(tmp_path):
+    path = tmp_path / "log.jsonl"
+    JsonLines(path).append({"kind": "før"})
+    with path.open("ab") as handle:
+        handle.write(b'{"n": 2, "kind": "\xff\xfe"}\n')
+    journal = JsonLines(path)
+    assert journal.last_number == 1
+    journal.append({"kind": "after"})
+    assert [entry["kind"] for entry in JsonLines(path).after(0, 10)] == ["før", "after"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access lists")
+def test_make_private_removes_grants_to_other_accounts(tmp_path):
+    folder = tmp_path / "state"
+    folder.mkdir()
+    icacls = r"C:\Windows\System32\icacls.exe"
+    # S-1-1-0 is Everyone.
+    subprocess.run([icacls, str(folder), "/grant", "*S-1-1-0:(OI)(CI)R"], check=True)
+    before = subprocess.run([icacls, str(folder)], capture_output=True, check=True).stdout
+    state.make_private(folder)
+    after = subprocess.run([icacls, str(folder)], capture_output=True, check=True).stdout
+    assert len(after.splitlines()) < len(before.splitlines())
+    (folder / "inside.txt").write_text("still writable by the owner")
 
 
 def test_an_empty_secret_file_is_replaced_not_kept(home):
