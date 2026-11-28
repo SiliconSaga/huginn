@@ -1,0 +1,171 @@
+"""Huginn's end of the connection to Muninn.
+
+Huginn listens on a local socket. The relay, started by Thunderbird, connects to
+it and passes messages through. Both sides prove they hold the relay secret
+before anything else is exchanged; the standard library's connection module does
+that handshake in both directions.
+
+One Muninn is connected at a time. A new connection replaces the old one.
+"""
+
+import itertools
+import json
+import threading
+import time
+from multiprocessing import AuthenticationError
+from multiprocessing.connection import Connection, Listener
+
+from huginn.errors import STATUS, HuginnError
+
+# Thunderbird refuses a message to an extension that is larger than 1 MB.
+MAX_REQUEST_BYTES = 1_000_000
+MAX_ANSWER_BYTES = 64 * 1024 * 1024
+
+
+class _Waiter:
+    def __init__(self):
+        self.event = threading.Event()
+        self.result = None
+        self.error: HuginnError | None = None
+
+
+class MuninnLink:
+    def __init__(
+        self,
+        address: str,
+        family: str,
+        secret: bytes,
+        *,
+        on_connect=None,
+        on_disconnect=None,
+        on_event=None,
+    ):
+        self._address = address
+        self._family = family
+        self._secret = secret
+        self.on_connect = on_connect
+        self.on_disconnect = on_disconnect
+        self.on_event = on_event
+        self._listener: Listener | None = None
+        self._conn: Connection | None = None
+        self._state_lock = threading.Lock()
+        self._send_lock = threading.Lock()
+        self._pending: dict[str, _Waiter] = {}
+        self._ids = itertools.count(1)
+        self._stopped = threading.Event()
+
+    def start(self) -> None:
+        self._listener = Listener(self._address, self._family, authkey=self._secret)
+        threading.Thread(target=self._accept_loop, name="huginn-link-accept", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        with self._state_lock:
+            conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.close()
+        if self._listener is not None:
+            try:
+                self._listener.close()
+            except OSError:
+                pass
+
+    @property
+    def connected(self) -> bool:
+        with self._state_lock:
+            return self._conn is not None
+
+    def request(self, op: str, params: dict, timeout: float = 30.0):
+        with self._state_lock:
+            conn = self._conn
+        if conn is None:
+            raise HuginnError("adapter_unavailable", "Muninn is not connected")
+        request_id = str(next(self._ids))
+        payload = json.dumps({"id": request_id, "op": op, "params": params}).encode("utf-8")
+        if len(payload) > MAX_REQUEST_BYTES:
+            raise HuginnError("too_large", "the request is too large to pass to Thunderbird")
+        waiter = _Waiter()
+        self._pending[request_id] = waiter
+        try:
+            with self._send_lock:
+                conn.send_bytes(payload)
+        except (OSError, ValueError):
+            self._pending.pop(request_id, None)
+            raise HuginnError("adapter_unavailable", "the connection to Muninn dropped") from None
+        if not waiter.event.wait(timeout):
+            self._pending.pop(request_id, None)
+            raise HuginnError("timeout", f"Muninn did not answer '{op}' within {timeout:g} s")
+        if waiter.error is not None:
+            raise waiter.error
+        return waiter.result
+
+    def _accept_loop(self) -> None:
+        while not self._stopped.is_set():
+            try:
+                conn = self._listener.accept()
+            except AuthenticationError:
+                continue
+            except (EOFError, OSError):
+                if self._stopped.is_set():
+                    return
+                time.sleep(0.2)
+                continue
+            self._adopt(conn)
+
+    def _adopt(self, conn: Connection) -> None:
+        with self._state_lock:
+            old, self._conn = self._conn, conn
+        if old is not None:
+            old.close()
+        self._fail_pending("the connection to Muninn was replaced")
+        threading.Thread(
+            target=self._read_loop, args=(conn,), name="huginn-link-read", daemon=True
+        ).start()
+        if self.on_connect is not None:
+            self.on_connect()
+
+    def _read_loop(self, conn: Connection) -> None:
+        try:
+            while True:
+                raw = conn.recv_bytes(MAX_ANSWER_BYTES)
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(message, dict):
+                    self._dispatch(message)
+        except (EOFError, OSError):
+            pass
+        finally:
+            with self._state_lock:
+                current = self._conn is conn
+                if current:
+                    self._conn = None
+            if current:
+                self._fail_pending("the connection to Muninn dropped")
+                if self.on_disconnect is not None and not self._stopped.is_set():
+                    self.on_disconnect()
+
+    def _dispatch(self, message: dict) -> None:
+        if "event" in message:
+            if self.on_event is not None:
+                self.on_event(message)
+            return
+        waiter = self._pending.pop(str(message.get("id")), None)
+        if waiter is None:
+            return
+        if "error" in message:
+            error = message["error"] if isinstance(message["error"], dict) else {}
+            code = error.get("code")
+            if code not in STATUS or code == "unauthenticated":
+                code = "source_error"
+            waiter.error = HuginnError(code, str(error.get("message", "Muninn reported an error")))
+        else:
+            waiter.result = message.get("result")
+        waiter.event.set()
+
+    def _fail_pending(self, reason: str) -> None:
+        pending, self._pending = self._pending, {}
+        for waiter in pending.values():
+            waiter.error = HuginnError("adapter_unavailable", reason)
+            waiter.event.set()
