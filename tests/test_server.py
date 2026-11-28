@@ -22,6 +22,12 @@ class EchoAdapter:
             raise HuginnError("ambiguous", "two of them")
         return {"op": op, "params": params}
 
+    def describe(self, op, params):
+        return {"ids": [], "target": None}
+
+    def change(self, op, params, dry_run):
+        return {"op": op, "params": params}
+
 
 @pytest.fixture
 def service(tmp_path):

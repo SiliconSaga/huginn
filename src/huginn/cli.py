@@ -14,10 +14,15 @@ import json
 import sys
 import urllib.error
 import urllib.request
+import webbrowser
+from pathlib import Path
 
 from huginn import __version__, install, state
 from huginn.adapters.mail import MailAdapter
+from huginn.adapters.tasks import TasksAdapter
 from huginn.core import Core
+from huginn.errors import HuginnError
+from huginn.google import CLIENT_FILE, GoogleAuth
 from huginn.journal import JsonLines
 from huginn.link import MuninnLink
 from huginn.server import HOST, make_server
@@ -29,6 +34,7 @@ def build_core(config: state.Config) -> tuple[Core, MuninnLink | None]:
         state.read_secret(state.READ_TOKEN),
         state.read_secret(state.WRITE_TOKEN),
         JsonLines(home / "audit.jsonl"),
+        home / "idempotency.json",
     )
     link = None
     if config.adapter_enabled("mail"):
@@ -39,7 +45,43 @@ def build_core(config: state.Config) -> tuple[Core, MuninnLink | None]:
         link.on_disconnect = mail.on_disconnect
         link.on_event = mail.on_event
         core.add(mail)
+    if config.adapter_enabled("tasks"):
+        settings = config.adapters.get("tasks", {})
+        core.add(
+            TasksAdapter(
+                GoogleAuth(home),
+                [str(name) for name in settings.get("write_lists", [])],
+            )
+        )
     return core, link
+
+
+def cmd_auth(args) -> int:
+    home = state.ensure_state_dir()
+    if args.client:
+        try:
+            text = Path(args.client).read_text(encoding="utf-8")
+            json.loads(text)
+        except (OSError, ValueError) as error:
+            print(f"huginn: cannot read the client file: {error}", file=sys.stderr)
+            return 1
+        state.write_private(CLIENT_FILE, text)
+        print(f"stored    {home / CLIENT_FILE}")
+    auth = GoogleAuth(home)
+    try:
+        auth.client()
+        print("Opening your browser to sign in to Google with access to Tasks only...")
+        auth.sign_in(open_browser=_open_browser)
+    except HuginnError as error:
+        print(f"huginn: {error.message}", file=sys.stderr)
+        return 1
+    print("Signed in.")
+    return 0
+
+
+def _open_browser(url: str) -> None:
+    print(f"If no browser opens, visit:\n{url}\n")
+    webbrowser.open(url)
 
 
 def cmd_serve(args) -> int:
@@ -172,6 +214,11 @@ def main(argv: list[str] | None = None) -> int:
     token = sub.add_parser("token", help="print a token")
     token.add_argument("role", choices=["read", "write"])
     token.set_defaults(run=cmd_token)
+
+    auth = sub.add_parser("auth", help="sign in to an outside service")
+    auth.add_argument("service", choices=["google"])
+    auth.add_argument("--client", help="the client JSON file downloaded from Google, first time")
+    auth.set_defaults(run=cmd_auth)
 
     health = sub.add_parser("health", help="ask the running service what is up")
     health.add_argument("--port", type=int)
