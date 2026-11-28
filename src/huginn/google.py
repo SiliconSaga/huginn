@@ -1,12 +1,12 @@
 """Signing in to Google and calling its interfaces, with the standard library only.
 
-Huginn uses its own Google client registration, which the owner creates once
+Huginn uses its own Google client registration, which the user creates once
 and hands over as the JSON file Google offers for a "Desktop app" client. The
-sign-in is the standard one for installed programs: the owner's browser opens
+sign-in is the standard one for installed programs: the user's browser opens
 Google's consent page, and Google sends the browser back to a port Huginn
 listens on for that moment, on 127.0.0.1 only.
 
-Tokens are kept in a file only the owner's account can read and are never
+Tokens are kept in a file only the user's account can read and are never
 logged or returned to a caller.
 """
 
@@ -138,7 +138,8 @@ class GoogleAuth:
         raise HuginnError("source_error", f"Google refused the sign-in ({body.get('error')})")
 
     def _save(self, token: dict) -> None:
-        state.write_private(TOKEN_FILE, json.dumps(token))
+        # Into the same folder the token is read from.
+        state.write_private(TOKEN_FILE, json.dumps(token), home=self._home)
 
     # -- the one-time browser sign-in -------------------------------------
 

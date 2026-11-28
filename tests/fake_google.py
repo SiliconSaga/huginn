@@ -5,6 +5,7 @@ import hashlib
 import json
 import threading
 import urllib.parse
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -13,6 +14,7 @@ class FakeGoogle:
         self.lists = {"L1": "Agent test", "L2": "My Tasks"}
         self.tasks = {"L1": {}, "L2": {}}
         self.requests = []  # (method, path, body)
+        self.queries = []  # the query string of each, as a dict
         self.refresh_tokens = {"refresh-1"}
         self.access_tokens = set()
         self.codes = {}  # code -> challenge
@@ -83,6 +85,7 @@ class FakeGoogle:
             return self._token(handler, dict(urllib.parse.parse_qsl(raw.decode())))
         body = json.loads(raw) if raw else None
         self.requests.append((method, parsed.path, body))
+        self.queries.append(query)
         bearer = (handler.headers.get("Authorization") or "").removeprefix("Bearer ")
         if bearer not in self.access_tokens:
             return self._send(handler, 401, {"error": {"status": "UNAUTHENTICATED"}})
@@ -100,7 +103,8 @@ class FakeGoogle:
             if query.get("showCompleted") != "true":
                 items = [task for task in items if task["status"] != "completed"]
             if query.get("updatedMin"):
-                items = [task for task in items if task["updated"] >= query["updatedMin"]]
+                since = datetime.fromisoformat(query["updatedMin"])
+                items = [t for t in items if datetime.fromisoformat(t["updated"]) >= since]
             return self._send(handler, 200, {"items": items})
         if len(parts) == 3 and method == "POST":
             return self._send(handler, 200, self.add_task(parts[1], **body))

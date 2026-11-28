@@ -80,12 +80,41 @@ def test_updated_since_reports_only_later_changes(tasks, google):
     assert [task["title"] for task in listed["tasks"]] == ["new"]
 
 
+def test_updated_since_is_sent_to_google_in_utc(tasks, google):
+    tasks.call("tasks.list", {"list": "L2", "updated_since": "2026-11-28T10:00:00+01:00"})
+    assert google.queries[-1]["updatedMin"] == "2026-11-28T09:00:00Z"
+
+
+def test_a_renamed_list_stops_being_writable_at_once(core, google):
+    core.call("write", "tasks", "tasks.create", {"list": "L1", "title": "while named"})
+    google.lists["L1"] = "Renamed"
+    with pytest.raises(HuginnError) as caught:
+        core.call("write", "tasks", "tasks.create", {"list": "L1", "title": "after the rename"})
+    assert caught.value.code == "denied"
+    assert len(google.tasks["L1"]) == 1
+
+
+def test_the_sign_in_is_saved_where_it_is_read_from(google, home, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / CLIENT_FILE).write_text(google.client_file())
+    (elsewhere / TOKEN_FILE).write_text(
+        json.dumps({"refresh_token": "refresh-1", "access_token": "stale", "expires_at": 0})
+    )
+    auth = GoogleAuth(elsewhere)
+    assert auth.access_token() in google.access_tokens
+    assert json.loads((elsewhere / TOKEN_FILE).read_text())["access_token"] != "stale"
+    assert not (home / TOKEN_FILE).exists()
+
+
 def test_bad_parameters_are_rejected_before_google_is_called(tasks, google):
     for params in (
         {},
         {"list": "L2", "status": "pending"},
         {"list": "L2", "limit": 0},
         {"list": "L2", "updated_since": "yesterday"},
+        {"list": "L2", "updated_since": "2026-11-28"},
+        {"list": "L2", "updated_since": "2026-11-28T09:00:00"},
     ):
         with pytest.raises(HuginnError) as caught:
             tasks.call("tasks.list", params)
@@ -236,7 +265,7 @@ def test_health_explains_what_is_missing(home):
 
 
 def browser_that_approves(google, tamper_state=False):
-    """Plays the owner's browser: reads Google's consent address and follows the redirect."""
+    """Plays the user's browser: reads Google's consent address and follows the redirect."""
 
     def open_browser(url):
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))

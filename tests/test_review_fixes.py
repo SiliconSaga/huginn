@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import threading
+from multiprocessing.connection import Client
 
 import pytest
 from conftest import FakeMuninn, wait_for
@@ -64,7 +65,7 @@ def test_make_private_removes_grants_to_other_accounts(tmp_path):
     state.make_private(folder)
     after = subprocess.run([icacls, str(folder)], capture_output=True, check=True).stdout
     assert len(after.splitlines()) < len(before.splitlines())
-    (folder / "inside.txt").write_text("still writable by the owner")
+    (folder / "inside.txt").write_text("still writable by the user")
 
 
 def test_an_empty_secret_file_is_replaced_not_kept(home):
@@ -100,6 +101,15 @@ def test_a_replacing_connection_is_vetted_before_it_is_served(mail):
     FakeMuninn(permissions=["messagesRead", "compose.send"])
     assert wait_for(lambda: "compose.send" in mail.health().get("reason", ""))
     assert mail.health()["available"] is False
+
+
+def test_a_client_that_never_answers_the_secret_check_holds_nobody_up(mail):
+    # What another account on the machine could do: open the relay socket and say nothing.
+    silent = [Client(state.relay_address(), state.relay_family()) for _ in range(3)]
+    FakeMuninn()
+    assert wait_for(lambda: mail.health()["available"], timeout=3)
+    for conn in silent:
+        conn.close()
 
 
 @pytest.fixture

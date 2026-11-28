@@ -14,7 +14,7 @@ from huginn import state
 
 RELAY_NAME = "huginn_relay"
 # An extension id has the form of an email address but is only a name.
-MUNINN_ID = "muninn@siliconsaga.github.io"
+MUNINN_ID = "muninn@siliconsaga.net"
 WINDOWS_KEY = rf"Software\Mozilla\NativeMessagingHosts\{RELAY_NAME}"
 
 

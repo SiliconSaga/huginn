@@ -2,8 +2,9 @@
 
 Huginn listens on a local socket. The relay, started by Thunderbird, connects to
 it and passes messages through. Both sides prove they hold the relay secret
-before anything else is exchanged; the standard library's connection module does
-that handshake in both directions.
+before anything else is exchanged, using the standard library's challenge and
+answer in both directions. The secret, not the socket's access list, is what
+keeps other accounts out.
 
 One Muninn is connected at a time. A new connection replaces the old one.
 """
@@ -16,13 +17,32 @@ import stat
 import threading
 import time
 from multiprocessing import AuthenticationError
-from multiprocessing.connection import Connection, Listener
+from multiprocessing.connection import Connection, Listener, answer_challenge, deliver_challenge
 
 from huginn.errors import STATUS, HuginnError
 
 # Thunderbird refuses a message to an extension that is larger than 1 MB.
 MAX_REQUEST_BYTES = 1_000_000
 MAX_ANSWER_BYTES = 64 * 1024 * 1024
+
+
+HANDSHAKE_SECONDS = 5.0
+
+
+class _Impatient:
+    """A connection whose reads give up after a while; used only for the secret check."""
+
+    def __init__(self, conn: Connection, seconds: float):
+        self._conn = conn
+        self._seconds = seconds
+
+    def send_bytes(self, data) -> None:
+        self._conn.send_bytes(data)
+
+    def recv_bytes(self, maxlength=None) -> bytes:
+        if not self._conn.poll(self._seconds):
+            raise AuthenticationError("no answer to the secret check in time")
+        return self._conn.recv_bytes(maxlength)
 
 
 class _Waiter:
@@ -60,7 +80,9 @@ class MuninnLink:
     def start(self) -> None:
         if self._family == "AF_UNIX":
             self._clear_stale_socket()
-        self._listener = Listener(self._address, self._family, authkey=self._secret)
+        # No authkey here: the listener would then do the secret check inside
+        # accept(), where one silent client holds up everyone behind it.
+        self._listener = Listener(self._address, self._family)
         threading.Thread(target=self._accept_loop, name="huginn-link-accept", daemon=True).start()
 
     def stop(self) -> None:
@@ -143,14 +165,30 @@ class MuninnLink:
         while not self._stopped.is_set():
             try:
                 conn = self._listener.accept()
-            except AuthenticationError:
-                continue
             except (EOFError, OSError):
                 if self._stopped.is_set():
                     return
                 time.sleep(0.2)
                 continue
-            self._adopt(conn)
+            threading.Thread(
+                target=self._greet, args=(conn,), name="huginn-link-greet", daemon=True
+            ).start()
+
+    def _greet(self, conn: Connection) -> None:
+        """Check that the newcomer holds the relay secret, and prove that Huginn does.
+
+        On Windows any account on the machine can open the pipe. One that cannot
+        answer is dropped after a few seconds, on a thread of its own, so it
+        neither gets in nor keeps the real relay waiting.
+        """
+        patient = _Impatient(conn, HANDSHAKE_SECONDS)
+        try:
+            deliver_challenge(patient, self._secret)
+            answer_challenge(patient, self._secret)
+        except (AuthenticationError, EOFError, OSError, ValueError):
+            self._drop(conn)
+            return
+        self._adopt(conn)
 
     def _adopt(self, conn: Connection) -> None:
         with self._state_lock:

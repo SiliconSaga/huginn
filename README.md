@@ -1,6 +1,6 @@
 # Huginn
 
-A small local service that gives agents, scripts and people one interface to the owner's personal content. Each kind of content sits behind an **adapter**; callers see plain HTTP and JSON on `127.0.0.1`, two bearer tokens and one audit log.
+A small local service that gives agents, scripts and people one interface to the user's personal content. Each kind of content sits behind an **adapter**; callers see plain HTTP and JSON on `127.0.0.1`, two bearer tokens and one audit log.
 
 Huginn contains no AI and does nothing on its own initiative. Something else calls it or polls it.
 
@@ -13,22 +13,51 @@ The design, including the adapters still to come, is in the [Huginn design](http
 
 ## Install and run
 
-Python 3.11 or newer; no other dependencies.
+You need Python 3.11 or newer and a copy of this repository. Nothing else is downloaded.
 
-```text
-python -m venv .venv
-.venv/Scripts/python -m pip install -e .        # .venv/bin/python on Linux
-.venv/Scripts/huginn install
-.venv/Scripts/huginn serve
-```
+1. Open a terminal in the repository folder and make Huginn its own Python environment:
 
-`huginn install` does three things for the current user, none needing administrator rights:
+   ```text
+   python -m venv .venv
+   .venv\Scripts\python -m pip install -e .
+   ```
 
-- Generates the read token, the write token and the relay secret, in files only the owner's account can read.
+   On Linux the second line is `.venv/bin/python -m pip install -e .`, and `.venv/bin/huginn` replaces `.venv\Scripts\huginn` below.
+
+2. Install it for your account. This prints each thing it does:
+
+   ```text
+   .venv\Scripts\huginn install
+   ```
+
+3. Start the service and leave the terminal open. It runs until you press Ctrl+C:
+
+   ```text
+   .venv\Scripts\huginn serve
+   ```
+
+4. In a second terminal, check that it answers:
+
+   ```text
+   .venv\Scripts\huginn health
+   ```
+
+   Each adapter is listed with `available` true or false, and a `reason` when false.
+
+5. For mail, install the [Muninn](https://github.com/SiliconSaga/muninn) extension in Thunderbird; its README has the steps. Within a minute `huginn health` shows mail as available.
+6. For tasks, follow *Signing in to Google* below.
+
+The examples in the rest of this page write `huginn` for `.venv\Scripts\huginn`.
+
+`huginn install` does three things for your account, none needing administrator rights:
+
+- Generates the read token, the write token and the relay secret, in files only your account can read.
 - Writes a launcher for the relay and the manifest that describes it.
 - Registers that manifest where Thunderbird looks for native-messaging programs: a value under `HKCU\Software\Mozilla\NativeMessagingHosts` on Windows, a file in `~/.mozilla/native-messaging-hosts` on Linux.
 
-State lives in `%LOCALAPPDATA%\huginn` on Windows and `~/.config/huginn` on Linux. Set `HUGINN_HOME` to move it. Wherever it is, `huginn install` first restricts the folder to the owner's account, and stops if it cannot.
+`huginn uninstall` removes the registration and the secrets, and keeps the logs.
+
+State lives in `%LOCALAPPDATA%\huginn` on Windows and `~/.config/huginn` on Linux. Set `HUGINN_HOME` to move it. Wherever it is, `huginn install` first restricts the folder to your account, and stops if it cannot.
 
 ## Calling it
 
@@ -83,13 +112,51 @@ Its operations are Muninn's, passed through unchanged: `accounts.list`, `folders
 write_lists = ["Agent test"]
 ```
 
-**Signing in.** Huginn uses a Google client registration of your own, not one borrowed from another program.
+Restart `huginn serve` after changing `config.toml`.
 
-1. In the Google Cloud console, create a project, enable the Tasks API, and create an OAuth client of type **Desktop app**. Download its JSON file.
-2. Run `huginn auth google --client <that file>`. Your browser opens Google's consent page, asking for access to Tasks only.
-3. A running `huginn serve` picks the sign-in up at its next request. A change to `config.toml` needs a restart.
+### Signing in to Google
 
-A client left in Google's *testing* status loses its sign-in after seven days; `huginn health` reports the days left, and `huginn auth google` renews it. Tokens are kept in the state directory and never logged or returned.
+Huginn signs in with a Google client registration of your own, not one borrowed from another program. Setting that up is a one-time job in the Google Cloud console and costs nothing. Google renames its console pages now and then; the names below are the ones to look for.
+
+**Create the client**
+
+1. Open [console.cloud.google.com](https://console.cloud.google.com/), signed in as the Google account whose tasks you want to reach.
+2. Create a project: the project picker at the top, then **New project**. Any name will do, for example `huginn`. Make sure it is the selected project for the next steps.
+3. Enable the Tasks interface: **APIs & Services → Library**, search for **Google Tasks API**, open it and press **Enable**.
+4. Set up the consent screen: **APIs & Services → OAuth consent screen** (also shown as **Google Auth Platform**), then **Get started**.
+   - App name: anything, for example `Huginn`. Support email: your own.
+   - Audience: **External**.
+   - Contact email: your own. Accept the policy and create.
+5. Add yourself as a tester: under **Audience**, find **Test users**, press **Add users** and enter your own Google address. Leave the publishing status at **Testing**.
+6. Create the client: under **Clients** (or **Credentials → Create credentials → OAuth client ID**), choose application type **Desktop app**, give it any name and create it.
+7. Download the client's JSON file from the dialog that follows, or from the download icon beside the client in the list. Keep it out of any repository: it holds the client's secret.
+
+**Sign in**
+
+```text
+huginn auth google --client C:\path\to\client_secret_....json
+```
+
+- The command copies the client file into Huginn's state directory, opens your browser at Google's consent page and waits there until you finish. `huginn serve` takes no part in this and does not need to be running.
+- Google warns that it has not verified the app. That is expected for a client you made yourself: choose **Continue**.
+- The page asks for one permission, to see and change your tasks. Tick it if it is shown as a checkbox, and continue.
+- The browser then says Huginn is signed in, and the command ends. A running `huginn serve` uses the new sign-in from its next request on.
+- If no browser opens, the command prints the address to visit.
+
+**Keeping it signed in**
+
+- While the consent screen is in **Testing**, Google withdraws the sign-in after seven days. `huginn health` reports the days left under `days_left_if_testing_client`.
+- To renew, run `huginn auth google` again, with no `--client` this time.
+- Tokens are kept in the state directory, readable by your account only, and are never logged or returned to a caller.
+
+**If it goes wrong**
+
+| What you see | Cause |
+|---|---|
+| `Error 403: access_denied` in the browser | Your address is not in **Test users** (step 5) |
+| `no Google client is registered` | `--client` has not been given yet, or the file is not a Desktop app client |
+| `the Google sign-in has expired or was withdrawn` | The seven days are up; run `huginn auth google` |
+| `Google answered 403` on every call | The Tasks interface is not enabled in the project (step 3) |
 
 ## Changing things
 
@@ -106,7 +173,8 @@ A Thunderbird extension cannot be reached from outside; it has to open the conne
 
 - If Huginn is not running the relay exits at once and Muninn tries again later, so start order does not matter.
 - The relay reaches Huginn over a named pipe on Windows and a socket file in the state directory on Linux. Both ends prove they hold the relay secret before any message passes.
-- This keeps other accounts on the machine out. It does not tell Huginn apart from another program running as the owner.
+- This keeps other accounts on the machine out. On Windows another account can open the pipe, but it cannot pass the secret check and is dropped after a few seconds without holding up the real relay.
+- It does not tell Huginn apart from another program running as you, which can read the same secret.
 
 ## Developing
 

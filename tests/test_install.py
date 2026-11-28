@@ -30,7 +30,7 @@ def test_install_writes_secrets_and_a_manifest_only_muninn_may_use(clean_home):
     manifest = json.loads(manifest_path(tmp_path).read_text())
     assert manifest["name"] == "huginn_relay"
     assert manifest["type"] == "stdio"
-    assert manifest["allowed_extensions"] == ["muninn@siliconsaga.github.io"]
+    assert manifest["allowed_extensions"] == ["muninn@siliconsaga.net"]
     launcher = (tmp_path / "state" / manifest["path"]).read_text()
     assert '"/usr/bin/python3" -m huginn.relay' in launcher
     if sys.platform == "win32":

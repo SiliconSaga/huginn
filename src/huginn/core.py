@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -38,7 +39,11 @@ class Idempotency:
         }
         self._entries[key] = {"at": now, "result": result}
         if self._path is not None:
-            self._path.write_text(json.dumps(self._entries), encoding="utf-8")
+            # Written beside the file and moved into place: a write cut short
+            # must not empty the record, or a repeat would run a second time.
+            temporary = self._path.with_name(self._path.name + ".tmp")
+            temporary.write_text(json.dumps(self._entries), encoding="utf-8")
+            os.replace(temporary, self._path)
 
 
 class Core:

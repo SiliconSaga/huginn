@@ -5,8 +5,7 @@ has no operation that deletes a task or a list, although Google's permission
 would allow it.
 """
 
-import time
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from urllib.parse import quote
 
 from huginn.errors import HuginnError
@@ -14,7 +13,6 @@ from huginn.google import GoogleApi, GoogleAuth
 
 BASE_URL = "https://tasks.googleapis.com/tasks/v1"
 MAX_PAGE = 100
-LISTS_CACHE_SECONDS = 60
 
 
 def _text(params: dict, key: str, required: bool = True) -> str | None:
@@ -67,7 +65,6 @@ class TasksAdapter:
         self._auth = auth
         self._api = GoogleApi(auth, base_url)
         self._write_lists = set(write_lists)
-        self._lists_cache: tuple[float, list[dict]] | None = None
 
     # -- called by the core -------------------------------------------------
 
@@ -88,7 +85,7 @@ class TasksAdapter:
 
     def call(self, op: str, params: dict):
         if op == "lists.list":
-            return {"lists": [self._shape_list(item) for item in self._lists(fresh=True)]}
+            return {"lists": [self._shape_list(item) for item in self._lists()]}
         list_id = _text(params, "list")
         if op == "tasks.get":
             task = self._api.request("GET", self._task_path(list_id, _text(params, "task")))
@@ -150,10 +147,9 @@ class TasksAdapter:
     def _task_path(list_id: str, task_id: str) -> str:
         return f"/lists/{quote(list_id, safe='')}/tasks/{quote(task_id, safe='')}"
 
-    def _lists(self, fresh: bool = False) -> list[dict]:
-        cached = self._lists_cache
-        if not fresh and cached and time.monotonic() - cached[0] < LISTS_CACHE_SECONDS:
-            return cached[1]
+    def _lists(self) -> list[dict]:
+        # Always asked afresh. A list named by title in write_lists stops being
+        # writable the moment it is renamed, which a remembered copy would miss.
         found, token = [], None
         while True:
             page = self._api.request(
@@ -163,7 +159,6 @@ class TasksAdapter:
             token = page.get("nextPageToken")
             if not token:
                 break
-        self._lists_cache = (time.monotonic(), found)
         return found
 
     def _writable(self, item: dict) -> bool:
@@ -196,12 +191,17 @@ class TasksAdapter:
             raise HuginnError("bad_request", "'limit' must be a whole number above zero")
         since = _text(params, "updated_since", required=False)
         if since is not None:
+            # Google needs a time with its zone. One without could mean any of
+            # 24 hours, so it is refused here, not guessed at or passed on.
             try:
-                datetime.fromisoformat(since)
+                moment = datetime.fromisoformat(since)
             except ValueError:
+                moment = None
+            if moment is None or moment.tzinfo is None:
                 raise HuginnError(
                     "bad_request", "'updated_since' must be a time like 2026-11-28T09:00:00Z"
-                ) from None
+                )
+            since = moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
         include_done = "true" if status != "open" else "false"
         page = self._api.request(
             "GET",
