@@ -157,6 +157,27 @@ def test_a_verdict_on_one_connection_is_never_applied_to_the_next(mail):
     assert mail.health()["available"] is False
 
 
+def test_no_request_travels_on_a_connection_that_is_still_being_checked(mail):
+    release = threading.Event()
+
+    class SlowMuninn(FakeMuninn):
+        def _loop(self):
+            release.wait(5)
+            super()._loop()
+
+    slow = SlowMuninn(answers={"accounts.list": {"accounts": []}})
+    assert wait_for(lambda: mail._link.connected)
+    # Whatever the adapter believed about an earlier connection, the link itself refuses.
+    mail._available = True
+    with pytest.raises(HuginnError) as caught:
+        mail.call("accounts.list", {})
+    assert caught.value.code == "adapter_unavailable"
+    release.set()
+    assert wait_for(lambda: mail._muninn is not None)
+    assert mail.call("accounts.list", {}) == {"accounts": []}
+    assert [request["op"] for request in slow.seen] == ["info", "accounts.list"]
+
+
 def test_a_change_with_bad_controls_is_refused_and_recorded(tmp_path):
     core = Core("read-token", "write-token", JsonLines(tmp_path / "audit.jsonl"))
     core.add(Recorder())

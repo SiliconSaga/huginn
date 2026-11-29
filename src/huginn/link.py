@@ -92,6 +92,8 @@ class MuninnLink:
         self.on_event = on_event
         self._listener: Listener | None = None
         self._conn: Connection | None = None
+        # The connection `on_connect` has accepted; requests travel on no other.
+        self._accepted: Connection | None = None
         self._state_lock = threading.Lock()
         self._send_lock = threading.Lock()
         self._pending: dict[str, _Waiter] = {}
@@ -149,11 +151,21 @@ class MuninnLink:
         with self._state_lock:
             return self._conn is not None
 
-    def request(self, op: str, params: dict, timeout: float = 30.0):
+    def request(self, op: str, params: dict, timeout: float = 30.0, *, vetting: bool = False):
+        """Ask Muninn for something.
+
+        Only `on_connect` passes `vetting`: every other request is refused until
+        `on_connect` has called `accept` for the connection it would travel on. The check
+        is made here, on the connection itself, so no caller can reach a Muninn
+        that has not been looked at, whatever it believed a moment ago.
+        """
         with self._state_lock:
             conn = self._conn
+            accepted = conn is not None and conn is self._accepted
         if conn is None:
             raise HuginnError("adapter_unavailable", "Muninn is not connected")
+        if not accepted and not vetting:
+            raise HuginnError("adapter_unavailable", "Muninn has connected and is being checked")
         request_id = str(next(self._ids))
         payload = json.dumps({"id": request_id, "op": op, "params": params}).encode("utf-8")
         if len(payload) > MAX_REQUEST_BYTES:
@@ -258,11 +270,20 @@ class MuninnLink:
         threading.Thread(
             target=self._read_loop, args=(conn,), name="huginn-link-read", daemon=True
         ).start()
-        if self.on_connect is not None:
-            try:
-                self.on_connect()
-            except Exception:  # noqa: BLE001 - a failed greeting must not stop the accept loop
-                self._drop(conn)
+
+        def accept():
+            with self._state_lock:
+                if self._conn is conn:
+                    self._accepted = conn
+
+        if self.on_connect is None:
+            # Nobody asked to look at newcomers first.
+            accept()
+            return
+        try:
+            self.on_connect(accept)
+        except Exception:  # noqa: BLE001 - a failed greeting must not stop the accept loop
+            self._drop(conn)
 
     def _drop(self, conn: Connection) -> None:
         """Close a connection; its read loop then reports the disconnect."""
