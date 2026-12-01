@@ -45,6 +45,16 @@ def test_installing_again_keeps_the_tokens(clean_home):
     assert state.read_secret(state.READ_TOKEN) == before
 
 
+def test_install_leaves_a_settings_file_that_changes_nothing_and_keeps_an_edited_one(clean_home):
+    install.install()
+    path = state.state_dir() / state.CONFIG_FILE
+    assert "write_lists" in path.read_text()
+    assert state.load_config() == state.Config()
+    path.write_text('[adapters.tasks]\nwrite_lists = ["Mine"]\n')
+    install.install()
+    assert state.load_config().adapters == {"tasks": {"write_lists": ["Mine"]}}
+
+
 def test_uninstall_removes_secrets_and_registration_but_keeps_logs(clean_home):
     tmp_path, registry = clean_home
     install.install()

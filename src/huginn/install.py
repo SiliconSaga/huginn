@@ -39,6 +39,21 @@ def manifest(launcher: Path) -> dict:
     }
 
 
+# Every setting is commented out, so the file changes nothing until edited.
+STARTER_CONFIG = """\
+# Huginn's settings. Restart `huginn serve` after changing this file.
+# To use a setting, remove the "# " in front of its lines.
+
+# The port the service listens on, on this machine only.
+# port = 47631
+
+# The task lists agents may change, by title or id. Every other list can be
+# read but not changed.
+# [adapters.tasks]
+# write_lists = ["Agent test"]
+"""
+
+
 def install(python: str | None = None) -> list[str]:
     """Do the whole install and return a line per thing done."""
     done = []
@@ -53,6 +68,13 @@ def install(python: str | None = None) -> list[str]:
         else:
             state.write_secret(name)
             done.append(f"generated {home / name}")
+
+    config = home / state.CONFIG_FILE
+    if config.exists():
+        done.append(f"kept      {config}")
+    else:
+        config.write_text(STARTER_CONFIG, encoding="utf-8")
+        done.append(f"wrote     {config}")
 
     windows = sys.platform == "win32"
     launcher = home / ("huginn-relay.bat" if windows else "huginn-relay.sh")

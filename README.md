@@ -47,11 +47,12 @@ You need Python 3.11 or newer and a copy of this repository. Nothing else is dow
 5. For mail, install the [Muninn](https://github.com/SiliconSaga/muninn) extension in Thunderbird; its README has the steps. Within a minute `huginn health` shows mail as available.
 6. For tasks, follow *Signing in to Google* below.
 
-The examples in the rest of this page write `huginn` for `.venv\Scripts\huginn`.
+Run these from the repository folder. `huginn` on its own is not a command your terminal knows, since nothing is added to your `PATH`; where this page writes a bare `huginn` in running text, it means `.venv\Scripts\huginn`.
 
-`huginn install` does three things for your account, none needing administrator rights:
+`huginn install` does four things for your account, none needing administrator rights:
 
 - Generates the read token, the write token and the relay secret, in files only your account can read.
+- Writes a settings file, `config.toml`, with every setting commented out. An existing one is kept.
 - Writes a launcher for the relay and the manifest that describes it.
 - Registers that manifest where Thunderbird looks for native-messaging programs: a value under `HKCU\Software\Mozilla\NativeMessagingHosts` on Windows, a file in `~/.mozilla/native-messaging-hosts` on Linux.
 
@@ -105,14 +106,7 @@ Its operations are Muninn's, passed through unchanged: `accounts.list`, `folders
 - To follow changes, call `tasks.list` with `status=all` and `updated_since` set to the time of the last call.
 - There is no operation that deletes a task or a list.
 
-**Which lists may be changed.** Only the ones named in `config.toml` in the state directory, by title or id. Everything else can be read but not changed:
-
-```toml
-[adapters.tasks]
-write_lists = ["Agent test"]
-```
-
-Restart `huginn serve` after changing `config.toml`.
+**Which lists may be changed.** Only the ones named under `write_lists` in the settings file, by title or id. Everything else can be read but not changed. *Signing in to Google* below ends with the steps.
 
 ### Signing in to Google
 
@@ -133,9 +127,13 @@ Huginn signs in with a Google client registration of your own, not one borrowed 
 
 **Sign in**
 
+In a terminal in the repository folder, the same place you ran `huginn install`:
+
 ```text
-huginn auth google --client C:\path\to\client_secret_....json
+.venv\Scripts\huginn auth google --client C:\path\to\client_secret_....json
 ```
+
+Give the full path to the file you downloaded. On Linux the program is `.venv/bin/huginn`.
 
 - The command copies the client file into Huginn's state directory, opens your browser at Google's consent page and waits there until you finish. `huginn serve` takes no part in this and does not need to be running.
 - Google warns that it has not verified the app. That is expected for a client you made yourself: choose **Continue**.
@@ -146,8 +144,28 @@ huginn auth google --client C:\path\to\client_secret_....json
 **Keeping it signed in**
 
 - While the consent screen is in **Testing**, Google withdraws the sign-in after seven days. `huginn health` reports the days left under `days_left_if_testing_client`.
-- To renew, run `huginn auth google` again, with no `--client` this time.
+- To renew, run `.venv\Scripts\huginn auth google` again, with no `--client` this time.
 - Tokens are kept in the state directory, readable by your account only, and are never logged or returned to a caller.
+
+**Check it, and choose what may be changed**
+
+1. Stop `huginn serve` with Ctrl+C and start it again, then list your task lists:
+
+   ```text
+   .venv\Scripts\huginn call tasks lists.list
+   ```
+
+   Every list shows `writable: false` until you name it in the settings file.
+
+2. Open the settings file, `config.toml` in the state directory: `%LOCALAPPDATA%\huginn\config.toml` on Windows, `~/.config/huginn/config.toml` on Linux. `huginn install` puts it there with every setting commented out; if it is missing, run `.venv\Scripts\huginn install` again, which keeps your tokens.
+3. Name the lists agents may change, by title or id, by removing the `# ` in front of these two lines and editing the names:
+
+   ```toml
+   [adapters.tasks]
+   write_lists = ["Agent test"]
+   ```
+
+4. Restart `huginn serve`. `lists.list` now shows those lists as `writable: true`.
 
 **If it goes wrong**
 

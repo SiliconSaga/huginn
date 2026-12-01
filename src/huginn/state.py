@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_PORT = 47631
+CONFIG_FILE = "config.toml"
 
 READ_TOKEN = "read.token"  # noqa: S105 - a file name, not a secret
 WRITE_TOKEN = "write.token"  # noqa: S105
@@ -175,7 +176,7 @@ class Config:
 
 
 def load_config() -> Config:
-    path = state_dir() / "config.toml"
+    path = state_dir() / CONFIG_FILE
     if not path.exists():
         return Config()
     with path.open("rb") as handle:
