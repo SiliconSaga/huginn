@@ -1,6 +1,7 @@
 import pytest
 
-from huginn import cli
+from huginn import cli, state
+from huginn.google import CLIENT_FILE
 
 DENIED = {"error": {"code": "denied", "message": "needs the write token"}}
 
@@ -40,6 +41,18 @@ def test_an_unknown_option_is_still_an_error(monkeypatch):
         run(monkeypatch, ["call", "tasks", "tasks.create", "--wirte", "title=x"], (200, {}))
     with pytest.raises(SystemExit):
         run(monkeypatch, ["health", "stray"], (200, {}))
+
+
+def test_a_wrong_client_file_leaves_the_working_client_alone(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HUGINN_HOME", str(tmp_path / "state"))
+    good = '{"installed": {"client_id": "id", "auth_uri": "a", "token_uri": "t"}}'
+    state.write_private(CLIENT_FILE, good)
+    wrong = tmp_path / "wrong.json"
+    for text in ("{}", "[]", '{"installed": {"client_id": ""}}', "not json"):
+        wrong.write_text(text)
+        assert cli.main(["auth", "google", "--client", str(wrong)]) == 1
+        assert "cannot read the client file" in capsys.readouterr().err
+        assert (state.state_dir() / CLIENT_FILE).read_text() == good
 
 
 def test_a_refusal_with_the_write_token_gets_no_hint(monkeypatch, capsys):

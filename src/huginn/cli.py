@@ -22,7 +22,7 @@ from huginn.adapters.mail import MailAdapter
 from huginn.adapters.tasks import TasksAdapter
 from huginn.core import Core
 from huginn.errors import HuginnError
-from huginn.google import CLIENT_FILE, GoogleAuth
+from huginn.google import CLIENT_FILE, GoogleAuth, parse_client
 from huginn.journal import JsonLines
 from huginn.link import MuninnLink
 from huginn.server import HOST, make_server
@@ -61,7 +61,8 @@ def cmd_auth(args) -> int:
     if args.client:
         try:
             text = Path(args.client).read_text(encoding="utf-8")
-            json.loads(text)
+            # Checked before it is stored, so a wrong file leaves a working client alone.
+            parse_client(text)
         except (OSError, ValueError) as error:
             print(f"huginn: cannot read the client file: {error}", file=sys.stderr)
             return 1

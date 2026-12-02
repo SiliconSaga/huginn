@@ -54,6 +54,22 @@ def _http(request: urllib.request.Request) -> tuple[int, dict]:
     return status, body if isinstance(body, dict) else {}
 
 
+def parse_client(text: str) -> dict:
+    """The client registration in a file downloaded from Google, or ValueError.
+
+    A Desktop app client's file wraps the fields in an "installed" object.
+    """
+    try:
+        data = json.loads(text)
+        client = data.get("installed") or data
+        for key in ("client_id", "auth_uri", "token_uri"):
+            if not client[key]:
+                raise KeyError(key)
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("not a Desktop app client file from Google") from None
+    return client
+
+
 class GoogleAuth:
     def __init__(self, home: Path | None = None, scope: str = TASKS_SCOPE):
         self._home = home or state.state_dir()
@@ -63,19 +79,13 @@ class GoogleAuth:
     # -- stored state -------------------------------------------------------
 
     def client(self) -> dict:
-        path = self._home / CLIENT_FILE
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            client = data.get("installed") or data
-            for key in ("client_id", "auth_uri", "token_uri"):
-                if not client[key]:
-                    raise KeyError(key)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return parse_client((self._home / CLIENT_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             raise HuginnError(
                 "adapter_unavailable",
                 "no Google client is registered; run `huginn auth google --client <file>`",
             ) from None
-        return client
 
     def token(self) -> dict | None:
         try:
