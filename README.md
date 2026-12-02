@@ -7,7 +7,7 @@ Huginn contains no AI and does nothing on its own initiative. Something else cal
 | Adapter | Source | Reached through | State |
 |---|---|---|---|
 | `mail` | Every account Thunderbird syncs | The [Muninn](https://github.com/SiliconSaga/muninn) extension, over the relay | Read-only |
-| `tasks` | Google Tasks | Google's Tasks interface, with a tasks-only permission | Read; create, edit and complete in the lists you name. Never deletes |
+| `tasks` | Google Tasks | Google's Tasks interface, with a tasks-only permission | Read; create, edit, complete and move in the lists you name. Never deletes |
 
 The design, including the adapters still to come, is in the [Huginn design](https://github.com/SiliconSaga/realm-siliconsaga/blob/main/docs/plans/2026-11-27-huginn-design.md).
 
@@ -100,6 +100,7 @@ Its operations are Muninn's, passed through unchanged: `accounts.list`, `folders
 | `tasks.create` | `list`, `title`; optional `notes`, `due`, `parent` | Write token |
 | `tasks.update` | `list`, `task`; any of `title`, `notes`, `due` | Write token. `due: null` clears the date |
 | `tasks.complete` | `list`, `task`; optional `completed: false` to reopen | Write token |
+| `tasks.move` | `list`, `task`, `to` (the list to move it to) | Write token. Both lists must be writable |
 
 - `list` and `task` are Google's ids, which stay the same for the life of the task.
 - `due` is a date such as `2026-12-15`. Google does not expose a time of day.

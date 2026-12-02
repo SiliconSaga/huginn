@@ -1,6 +1,6 @@
 """The tasks adapter: Google Tasks, reached directly with a tasks-only permission.
 
-It can create, edit and complete tasks in the lists the configuration names. It
+It can create, edit, complete and move tasks in the lists the configuration names. It
 has no operation that deletes a task or a list, although Google's permission
 would allow it.
 """
@@ -59,6 +59,7 @@ class TasksAdapter:
         "tasks.create": "write",
         "tasks.update": "write",
         "tasks.complete": "write",
+        "tasks.move": "write",
     }
 
     def __init__(self, auth: GoogleAuth, write_lists: list[str], base_url: str = BASE_URL):
@@ -94,13 +95,18 @@ class TasksAdapter:
 
     def describe(self, op: str, params: dict) -> dict:
         task, list_id = params.get("task"), params.get("list")
-        return {
+        record = {
             "ids": [task] if isinstance(task, str) else [],
             "target": list_id if isinstance(list_id, str) else None,
         }
+        if op == "tasks.move":
+            record["to"] = params["to"] if isinstance(params.get("to"), str) else None
+        return record
 
     def change(self, op: str, params: dict, dry_run: bool):
         list_id = _text(params, "list")
+        if op == "tasks.move":
+            return self._move(list_id, params, dry_run)
         self._check_writable(list_id)
         if op == "tasks.create":
             fields = {"title": _text(params, "title")}
@@ -144,6 +150,23 @@ class TasksAdapter:
         changed = self._api.request("PATCH", self._task_path(list_id, task_id), None, fields)
         return {"task": shape_task(list_id, changed)}
 
+    def _move(self, list_id: str, params: dict, dry_run: bool):
+        """Move a task to another list.
+
+        It leaves one list and enters the other, so both must be writable.
+        """
+        task_id, to = _text(params, "task"), _text(params, "to")
+        if to == list_id:
+            raise HuginnError("bad_request", "'to' must be a different list")
+        self._check_writable(list_id, to)
+        if dry_run:
+            would = {"op": "tasks.move", "list": list_id, "task": task_id, "to": to}
+            return {"dry_run": True, "would": would}
+        moved = self._api.request(
+            "POST", self._task_path(list_id, task_id) + "/move", {"destinationTasklist": to}
+        )
+        return {"task": shape_task(to, moved)}
+
     # -- internals ----------------------------------------------------------
 
     @staticmethod
@@ -175,15 +198,16 @@ class TasksAdapter:
             "writable": self._writable(item),
         }
 
-    def _check_writable(self, list_id: str) -> None:
-        for item in self._lists():
-            if item.get("id") == list_id:
-                if self._writable(item):
-                    return
+    def _check_writable(self, *list_ids: str) -> None:
+        found = {item.get("id"): item for item in self._lists()}
+        for list_id in list_ids:
+            if list_id not in found:
+                raise HuginnError("not_found", f"Google has no list with the id '{list_id}'")
+            if not self._writable(found[list_id]):
                 raise HuginnError(
-                    "denied", "that list is not named in write_lists in Huginn's configuration"
+                    "denied",
+                    f"the list '{list_id}' is not named in write_lists in Huginn's configuration",
                 )
-        raise HuginnError("not_found", "Google has no such list")
 
     def _list_tasks(self, list_id: str, params: dict) -> dict:
         status = params.get("status", "open")
