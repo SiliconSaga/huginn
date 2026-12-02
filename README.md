@@ -122,7 +122,7 @@ Huginn signs in with a Google client registration of your own, not one borrowed 
    - Audience: **External**.
    - Contact email: your own. Accept the policy and create.
 5. Add yourself as a tester: under **Audience**, find **Test users**, press **Add users** and enter your own Google address. Leave the publishing status at **Testing**.
-6. Create the client: under **Clients** (or **Credentials → Create credentials → OAuth client ID**), choose application type **Desktop app**, give it any name and create it.
+6. Create the client: under **Clients** (or **Credentials → Create credentials → OAuth client ID**), choose application type **Desktop app**, give it any name and create it. If the form offers **Use this client for an AI-powered agent**, Huginn works with it ticked; the choice cannot be changed afterwards.
 7. Download the client's JSON file from the dialog that follows, or from the download icon beside the client in the list. Keep it out of any repository: it holds the client's secret.
 
 **Sign in**
@@ -166,6 +166,13 @@ Give the full path to the file you downloaded. On Linux the program is `.venv/bi
    ```
 
 4. Restart `huginn serve`. `lists.list` now shows those lists as `writable: true`.
+5. Try a change without making it, using a list id from `lists.list`. `--write` sends the write token; without it `huginn call` sends the read token and the change is refused:
+
+   ```text
+   .venv\Scripts\huginn call tasks tasks.create --write list=<list id> title="Test from Huginn" dry_run=true
+   ```
+
+   Run it again without `dry_run=true` and the task appears in Google Tasks.
 
 **If it goes wrong**
 
@@ -180,7 +187,7 @@ Give the full path to the file you downloaded. On Linux the program is `.venv/bi
 
 Every operation that changes something follows the same rules, whichever adapter it belongs to:
 
-- It needs the write token.
+- It needs the write token. `huginn call` sends it only when given `--write`.
 - `dry_run: true` in the parameters returns what would be done and changes nothing. The adapter's access rules still apply.
 - `idempotency_key: "<any text>"` makes a repeat safe: a second request with the same key inside a day returns the first result and does nothing more.
 - Each one, and each refusal, is a line in `audit.jsonl` in the state directory: time, token, adapter, operation, ids, target and result. Titles, subjects and bodies are never logged.

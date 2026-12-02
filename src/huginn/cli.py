@@ -187,9 +187,14 @@ def cmd_call(args) -> int:
         return 1
     path = f"/v1/{args.adapter}/{args.op.replace('.', '/')}"
     try:
-        return _print_result(*request("POST", path, params, write=args.write, port=args.port))
+        status, payload = request("POST", path, params, write=args.write, port=args.port)
     except urllib.error.URLError:
         return _unreachable()
+    code = _print_result(status, payload)
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not args.write and isinstance(error, dict) and error.get("code") == "denied":
+        print("huginn: add --write to send the write token", file=sys.stderr)
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
