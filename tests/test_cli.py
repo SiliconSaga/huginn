@@ -48,7 +48,8 @@ def test_a_wrong_client_file_leaves_the_working_client_alone(tmp_path, monkeypat
     good = '{"installed": {"client_id": "id", "auth_uri": "a", "token_uri": "t"}}'
     state.write_private(CLIENT_FILE, good)
     wrong = tmp_path / "wrong.json"
-    for text in ("{}", "[]", '{"installed": {"client_id": ""}}', "not json"):
+    number = '{"installed": {"client_id": 7, "auth_uri": "a", "token_uri": "t"}}'
+    for text in ("{}", "[]", '{"installed": {"client_id": ""}}', number, "not json"):
         wrong.write_text(text)
         assert cli.main(["auth", "google", "--client", str(wrong)]) == 1
         assert "cannot read the client file" in capsys.readouterr().err

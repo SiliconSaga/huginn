@@ -63,7 +63,7 @@ def parse_client(text: str) -> dict:
         data = json.loads(text)
         client = data.get("installed") or data
         for key in ("client_id", "auth_uri", "token_uri"):
-            if not client[key]:
+            if not isinstance(client[key], str) or not client[key]:
                 raise KeyError(key)
     except (KeyError, TypeError, AttributeError):
         raise ValueError("not a Desktop app client file from Google") from None
