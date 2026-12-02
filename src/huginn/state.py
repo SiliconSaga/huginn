@@ -1,7 +1,7 @@
 """Where Huginn keeps its files, and how it reads and writes its secrets.
 
-Everything lives in one directory that only the owner's account can read. On
-Windows that is a folder under %LOCALAPPDATA%, which inherits an owner-only
+Everything lives in one directory that only the user's account can read. On
+Windows that is a folder under %LOCALAPPDATA%, which inherits a private
 access list; elsewhere the directory is created with mode 0700 and each secret
 with mode 0600.
 """
@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_PORT = 47631
+CONFIG_FILE = "config.toml"
 
 READ_TOKEN = "read.token"  # noqa: S105 - a file name, not a secret
 WRITE_TOKEN = "write.token"  # noqa: S105
@@ -83,7 +84,7 @@ WELL_KNOWN_SIDS = {
 
 
 def make_private(path: Path) -> None:
-    """Make a directory readable by the owner's account only, or raise OSError.
+    """Make a directory readable by the user's account only, or raise OSError.
 
     The default location on Windows already is; this matters when HUGINN_HOME
     points somewhere that inherits a wider access list.
@@ -134,13 +135,13 @@ def make_private(path: Path) -> None:
         raise failure
 
 
-def write_private(name: str, text: str) -> Path:
-    """Store text in a file only the owner's account can read, replacing any earlier one.
+def write_private(name: str, text: str, home: Path | None = None) -> Path:
+    """Store text in a file only the user's account can read, replacing any earlier one.
 
     The text is written to a temporary file and moved into place, so a write
     that is cut short never leaves an empty or partial file under the real name.
     """
-    path = ensure_state_dir() / name
+    path = (home or ensure_state_dir()) / name
     temporary = path.with_name(path.name + ".tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -175,7 +176,7 @@ class Config:
 
 
 def load_config() -> Config:
-    path = state_dir() / "config.toml"
+    path = state_dir() / CONFIG_FILE
     if not path.exists():
         return Config()
     with path.open("rb") as handle:

@@ -53,9 +53,10 @@ class MailAdapter:
 
     # -- called by the link -------------------------------------------------
 
-    def on_connect(self) -> None:
+    def on_connect(self, accept) -> None:
+        """Look at the Muninn that just connected; call `accept` if it may be served."""
         try:
-            info = self._link.request("info", {}, timeout=10.0)
+            info = self._link.request("info", {}, timeout=10.0, vetting=True)
         except HuginnError as error:
             self._set_unavailable(f"Muninn connected but did not identify itself: {error.message}")
             return
@@ -79,6 +80,8 @@ class MailAdapter:
                 self._available, self._muninn = False, info
                 self._reason = f"the arrival journal cannot be written: {error.strerror}"
                 return
+            # The link serves no request on this connection until told to.
+            accept()
             self._available, self._reason, self._muninn = True, None, info
 
     def on_disconnect(self) -> None:

@@ -14,10 +14,15 @@ import json
 import sys
 import urllib.error
 import urllib.request
+import webbrowser
+from pathlib import Path
 
 from huginn import __version__, install, state
 from huginn.adapters.mail import MailAdapter
+from huginn.adapters.tasks import TasksAdapter
 from huginn.core import Core
+from huginn.errors import HuginnError
+from huginn.google import CLIENT_FILE, GoogleAuth, parse_client
 from huginn.journal import JsonLines
 from huginn.link import MuninnLink
 from huginn.server import HOST, make_server
@@ -29,6 +34,7 @@ def build_core(config: state.Config) -> tuple[Core, MuninnLink | None]:
         state.read_secret(state.READ_TOKEN),
         state.read_secret(state.WRITE_TOKEN),
         JsonLines(home / "audit.jsonl"),
+        home / "idempotency.json",
     )
     link = None
     if config.adapter_enabled("mail"):
@@ -39,7 +45,44 @@ def build_core(config: state.Config) -> tuple[Core, MuninnLink | None]:
         link.on_disconnect = mail.on_disconnect
         link.on_event = mail.on_event
         core.add(mail)
+    if config.adapter_enabled("tasks"):
+        settings = config.adapters.get("tasks", {})
+        core.add(
+            TasksAdapter(
+                GoogleAuth(home),
+                [str(name) for name in settings.get("write_lists", [])],
+            )
+        )
     return core, link
+
+
+def cmd_auth(args) -> int:
+    home = state.ensure_state_dir()
+    if args.client:
+        try:
+            text = Path(args.client).read_text(encoding="utf-8")
+            # Checked before it is stored, so a wrong file leaves a working client alone.
+            parse_client(text)
+        except (OSError, ValueError) as error:
+            print(f"huginn: cannot read the client file: {error}", file=sys.stderr)
+            return 1
+        state.write_private(CLIENT_FILE, text)
+        print(f"stored    {home / CLIENT_FILE}")
+    auth = GoogleAuth(home)
+    try:
+        auth.client()
+        print("Opening your browser to sign in to Google with access to Tasks only...")
+        auth.sign_in(open_browser=_open_browser)
+    except HuginnError as error:
+        print(f"huginn: {error.message}", file=sys.stderr)
+        return 1
+    print("Signed in.")
+    return 0
+
+
+def _open_browser(url: str) -> None:
+    print(f"If no browser opens, visit:\n{url}\n")
+    webbrowser.open(url)
 
 
 def cmd_serve(args) -> int:
@@ -145,9 +188,14 @@ def cmd_call(args) -> int:
         return 1
     path = f"/v1/{args.adapter}/{args.op.replace('.', '/')}"
     try:
-        return _print_result(*request("POST", path, params, write=args.write, port=args.port))
+        status, payload = request("POST", path, params, write=args.write, port=args.port)
     except urllib.error.URLError:
         return _unreachable()
+    code = _print_result(status, payload)
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not args.write and isinstance(error, dict) and error.get("code") == "denied":
+        print("huginn: add --write to send the write token", file=sys.stderr)
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -173,6 +221,11 @@ def main(argv: list[str] | None = None) -> int:
     token.add_argument("role", choices=["read", "write"])
     token.set_defaults(run=cmd_token)
 
+    auth = sub.add_parser("auth", help="sign in to an outside service")
+    auth.add_argument("service", choices=["google"])
+    auth.add_argument("--client", help="the client JSON file downloaded from Google, first time")
+    auth.set_defaults(run=cmd_auth)
+
     health = sub.add_parser("health", help="ask the running service what is up")
     health.add_argument("--port", type=int)
     health.set_defaults(run=cmd_health)
@@ -186,5 +239,11 @@ def main(argv: list[str] | None = None) -> int:
     call.add_argument("--port", type=int)
     call.set_defaults(run=cmd_call)
 
-    args = parser.parse_args(argv)
+    # argparse stops collecting key=value pairs at the first option, so pairs
+    # written after `--write` or `--port` come back as leftovers.
+    args, leftover = parser.parse_known_args(argv)
+    if leftover:
+        if args.command != "call" or any(item.startswith("-") for item in leftover):
+            parser.error(f"unrecognized arguments: {' '.join(leftover)}")
+        args.params = [*args.params, *leftover]
     return args.run(args)

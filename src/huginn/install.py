@@ -11,10 +11,11 @@ import sys
 from pathlib import Path
 
 from huginn import state
+from huginn.google import CLIENT_FILE, TOKEN_FILE
 
 RELAY_NAME = "huginn_relay"
 # An extension id has the form of an email address but is only a name.
-MUNINN_ID = "muninn@siliconsaga.github.io"
+MUNINN_ID = "muninn@siliconsaga.net"
 WINDOWS_KEY = rf"Software\Mozilla\NativeMessagingHosts\{RELAY_NAME}"
 
 
@@ -38,6 +39,21 @@ def manifest(launcher: Path) -> dict:
     }
 
 
+# Every setting is commented out, so the file changes nothing until edited.
+STARTER_CONFIG = """\
+# Huginn's settings. Restart `huginn serve` after changing this file.
+# To use a setting, remove the "# " in front of its lines.
+
+# The port the service listens on, on this machine only.
+# port = 47631
+
+# The task lists agents may change, by title or id. Every other list can be
+# read but not changed.
+# [adapters.tasks]
+# write_lists = ["Agent test"]
+"""
+
+
 def install(python: str | None = None) -> list[str]:
     """Do the whole install and return a line per thing done."""
     done = []
@@ -52,6 +68,13 @@ def install(python: str | None = None) -> list[str]:
         else:
             state.write_secret(name)
             done.append(f"generated {home / name}")
+
+    config = home / state.CONFIG_FILE
+    if config.exists():
+        done.append(f"kept      {config}")
+    else:
+        config.write_text(STARTER_CONFIG, encoding="utf-8")
+        done.append(f"wrote     {config}")
 
     windows = sys.platform == "win32"
     launcher = home / ("huginn-relay.bat" if windows else "huginn-relay.sh")
@@ -73,7 +96,10 @@ def install(python: str | None = None) -> list[str]:
 
 
 def uninstall() -> list[str]:
-    """Remove the registration, the launcher and the secrets. Logs and the journal stay."""
+    """Remove the registration, the launcher, the secrets and the Google sign-in.
+
+    Logs and the journal stay.
+    """
     done = []
     home = state.state_dir()
     windows = sys.platform == "win32"
@@ -86,6 +112,9 @@ def uninstall() -> list[str]:
         home / state.READ_TOKEN,
         home / state.WRITE_TOKEN,
         home / state.RELAY_SECRET,
+        # The Google sign-in is a secret too: it keeps working until withdrawn.
+        home / CLIENT_FILE,
+        home / TOKEN_FILE,
     ]
     for path in targets:
         if path.exists():

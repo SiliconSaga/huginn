@@ -23,7 +23,7 @@ Read `README.md` first, then the design it links to.
 
 ## Adding an adapter
 
-Give it a `name`, an `ops` mapping of operation to `"read"` or `"write"`, `health()` and `call(op, params)`, and add it in `cli.build_core`. The core checks the token against `ops` before the adapter is called. Test it against a fake of its source; no test may need the real one.
+Give it a `name`, an `ops` mapping of operation to `"read"` or `"write"`, `health()` and `call(op, params)`, and add it in `cli.build_core`. An adapter that changes things also has `describe` and `change`; `adapters/__init__.py` has the full contract. The core checks the token against `ops`, and handles dry run, idempotency and the audit log, so an adapter never does those itself. Test it against a fake of its source; no test may need the real one.
 
 ## Checks
 
