@@ -238,5 +238,11 @@ def main(argv: list[str] | None = None) -> int:
     call.add_argument("--port", type=int)
     call.set_defaults(run=cmd_call)
 
-    args = parser.parse_args(argv)
+    # argparse stops collecting key=value pairs at the first option, so pairs
+    # written after `--write` or `--port` come back as leftovers.
+    args, leftover = parser.parse_known_args(argv)
+    if leftover:
+        if args.command != "call" or any(item.startswith("-") for item in leftover):
+            parser.error(f"unrecognized arguments: {' '.join(leftover)}")
+        args.params = [*args.params, *leftover]
     return args.run(args)

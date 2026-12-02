@@ -1,3 +1,5 @@
+import pytest
+
 from huginn import cli
 
 DENIED = {"error": {"code": "denied", "message": "needs the write token"}}
@@ -19,6 +21,25 @@ def test_a_refused_change_says_how_to_send_the_write_token(monkeypatch, capsys):
     assert code == 1
     assert seen == {"path": "/v1/tasks/tasks/create", "body": {"title": "x"}, "write": False}
     assert "--write" in capsys.readouterr().err
+
+
+def test_write_may_stand_before_between_or_after_the_parameters(monkeypatch):
+    for argv in (
+        ["call", "tasks", "tasks.create", "--write", "list=a", "title=x"],
+        ["call", "tasks", "tasks.create", "list=a", "--write", "title=x"],
+        ["call", "tasks", "tasks.create", "list=a", "title=x", "--write"],
+    ):
+        code, seen = run(monkeypatch, argv, (200, {}))
+        assert code == 0
+        assert seen["body"] == {"list": "a", "title": "x"}
+        assert seen["write"] is True
+
+
+def test_an_unknown_option_is_still_an_error(monkeypatch):
+    with pytest.raises(SystemExit):
+        run(monkeypatch, ["call", "tasks", "tasks.create", "--wirte", "title=x"], (200, {}))
+    with pytest.raises(SystemExit):
+        run(monkeypatch, ["health", "stray"], (200, {}))
 
 
 def test_a_refusal_with_the_write_token_gets_no_hint(monkeypatch, capsys):
