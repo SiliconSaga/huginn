@@ -5,6 +5,7 @@ huginn serve                        run the service in the foreground
 huginn health                       what is up
 huginn call mail messages.search account=account1 subject=invoice
 huginn call mail messages.get --json '{"account": "account1", "message_id": "<a@b>"}'
+huginn audit                        the latest changes and refusals, as a table
 huginn token read                   print a token, for a script to use
 huginn uninstall
 """
@@ -17,7 +18,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from huginn import __version__, install, state
+from huginn import __version__, audit_view, install, state
 from huginn.adapters.mail import MailAdapter
 from huginn.adapters.tasks import TasksAdapter
 from huginn.core import Core
@@ -198,6 +199,43 @@ def cmd_call(args) -> int:
     return code
 
 
+def cmd_audit(args) -> int:
+    log = JsonLines(state.state_dir() / "audit.jsonl")
+    entries = log.after(max(0, log.last_number - args.last), args.last)
+    list_titles: dict | None = None
+    task_titles: dict = {}
+
+    def ask(op: str, params: dict) -> dict:
+        """A read through the running service, or nothing if it cannot answer."""
+        try:
+            path = f"/v1/tasks/{op.replace('.', '/')}"
+            status, payload = request("POST", path, params, write=False, port=args.port)
+        except (OSError, ValueError):
+            return {}
+        return payload if status == 200 and isinstance(payload, dict) else {}
+
+    def list_title(list_id):
+        nonlocal list_titles
+        if args.ids or not list_id:
+            return None
+        if list_titles is None:
+            found = ask("lists.list", {}).get("lists", [])
+            list_titles = {item.get("id"): item.get("title") for item in found}
+        return list_titles.get(list_id)
+
+    def task_title(list_id, task_id):
+        if args.ids or not list_id:
+            return None
+        key = (list_id, task_id)
+        if key not in task_titles:
+            task = ask("tasks.get", {"list": list_id, "task": task_id}).get("task", {})
+            task_titles[key] = task.get("title")
+        return task_titles[key]
+
+    print(audit_view.table(audit_view.rows(entries, list_title, task_title)))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -229,6 +267,12 @@ def main(argv: list[str] | None = None) -> int:
     health = sub.add_parser("health", help="ask the running service what is up")
     health.add_argument("--port", type=int)
     health.set_defaults(run=cmd_health)
+
+    audit = sub.add_parser("audit", help="show the latest changes and refusals as a table")
+    audit.add_argument("--last", type=int, default=20, help="how many lines to show (default 20)")
+    audit.add_argument("--ids", action="store_true", help="show ids, without looking up names")
+    audit.add_argument("--port", type=int)
+    audit.set_defaults(run=cmd_audit)
 
     call = sub.add_parser("call", help="run one adapter operation")
     call.add_argument("adapter")

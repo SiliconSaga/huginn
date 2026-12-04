@@ -110,6 +110,12 @@ class FakeGoogle:
             return self._send(handler, 200, {"items": items})
         if len(parts) == 3 and method == "POST":
             return self._send(handler, 200, self.add_task(parts[1], **body))
+        if len(parts) == 5 and parts[4] == "move" and method == "POST" and parts[3] in tasks:
+            to = query.get("destinationTasklist")
+            if to not in self.lists:
+                return self._send(handler, 404, {"error": {"status": "NOT_FOUND"}})
+            self.tasks[to][parts[3]] = tasks.pop(parts[3])
+            return self._send(handler, 200, self.tasks[to][parts[3]])
         if len(parts) == 4 and parts[3] in tasks:
             if method == "PATCH":
                 tasks[parts[3]].update(body)

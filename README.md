@@ -7,7 +7,7 @@ Huginn contains no AI and does nothing on its own initiative. Something else cal
 | Adapter | Source | Reached through | State |
 |---|---|---|---|
 | `mail` | Every account Thunderbird syncs | The [Muninn](https://github.com/SiliconSaga/muninn) extension, over the relay | Read-only |
-| `tasks` | Google Tasks | Google's Tasks interface, with a tasks-only permission | Read; create, edit and complete in the lists you name. Never deletes |
+| `tasks` | Google Tasks | Google's Tasks interface, with a tasks-only permission | Read; create, edit, complete and move in the lists you name. Never deletes |
 
 The design, including the adapters still to come, is in the [Huginn design](https://github.com/SiliconSaga/realm-siliconsaga/blob/main/docs/plans/2026-11-27-huginn-design.md).
 
@@ -100,6 +100,7 @@ Its operations are Muninn's, passed through unchanged: `accounts.list`, `folders
 | `tasks.create` | `list`, `title`; optional `notes`, `due`, `parent` | Write token |
 | `tasks.update` | `list`, `task`; any of `title`, `notes`, `due` | Write token. `due: null` clears the date |
 | `tasks.complete` | `list`, `task`; optional `completed: false` to reopen | Write token |
+| `tasks.move` | `list`, `task`, `to` (the list to move it to) | Write token. Both lists must be writable |
 
 - `list` and `task` are Google's ids, which stay the same for the life of the task.
 - `due` is a date such as `2026-12-15`. Google does not expose a time of day.
@@ -191,6 +192,17 @@ Every operation that changes something follows the same rules, whichever adapter
 - `dry_run: true` in the parameters returns what would be done and changes nothing. The adapter's access rules still apply.
 - `idempotency_key: "<any text>"` makes a repeat safe: a second request with the same key inside a day returns the first result and does nothing more.
 - Each one, and each refusal, is a line in `audit.jsonl` in the state directory: time, token, adapter, operation, ids, target and result. Titles, subjects and bodies are never logged.
+
+`huginn audit` shows the latest lines as a table:
+
+```text
+when              result  op                what                     where
+----------------  ------  ----------------  -----------------------  --------------------------
+2026-12-03 19:25  ok      tasks tasks.move  Timed test task to move  Default List -> Agent test
+```
+
+- Times are in your own time zone. `--last 50` shows more lines than the usual 20.
+- With `huginn serve` running, list and task ids are replaced by their current titles, looked up as the table is drawn. An id is shown where a title cannot be found, and `--ids` shows ids throughout.
 
 ## The relay
 

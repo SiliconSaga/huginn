@@ -137,6 +137,7 @@ def test_create_update_complete_and_reopen(core, google, home):
         "write", "tasks", "tasks.create", {"list": "L1", "title": "Buy blinds", "due": "2026-12-01"}
     )["task"]
     assert created["title"] == "Buy blinds" and created["due"] == "2026-12-01"
+    assert audit_lines(home)[-1]["ids"] == [created["id"]]
     task = {"list": "L1", "task": created["id"]}
 
     updated = core.call("write", "tasks", "tasks.update", {**task, "notes": "bedroom", "due": None})
@@ -219,6 +220,57 @@ def test_a_repeat_with_the_same_key_does_nothing_more(core, google, home):
     restarted.add(core._adapters["tasks"])
     assert restarted.call("write", "tasks", "tasks.create", params) == first
     assert len(google.tasks["L1"]) == 1
+
+
+def test_the_audit_line_for_a_create_names_the_task_made_not_one_sent_along(core, home):
+    params = {"list": "L1", "title": "x", "task": "OLD"}
+    made = core.call("write", "tasks", "tasks.create", params)["task"]
+    assert audit_lines(home)[-1]["ids"] == [made["id"]]
+    core.call("write", "tasks", "tasks.create", {**params, "dry_run": True})
+    assert audit_lines(home)[-1]["ids"] == []
+
+
+def test_a_task_moves_between_two_writable_lists(core, tasks, google, home):
+    google.lists["L3"] = "Sorted"
+    google.tasks["L3"] = {}
+    tasks._write_lists.add("Sorted")
+    task = google.add_task("L1", title="Call the dentist", due="2026-12-15T00:00:00.000Z")
+    move = {"list": "L1", "task": task["id"], "to": "L3"}
+
+    would = core.call("write", "tasks", "tasks.move", {**move, "dry_run": True})
+    assert would == {"dry_run": True, "would": {"op": "tasks.move", **move}}
+    assert task["id"] in google.tasks["L1"]
+
+    moved = core.call("write", "tasks", "tasks.move", move)["task"]
+    assert moved["list"] == "L3" and moved["title"] == "Call the dentist"
+    assert moved["due"] == "2026-12-15"
+    assert google.tasks["L1"] == {} and task["id"] in google.tasks["L3"]
+    last = audit_lines(home)[-1]
+    assert (last["op"], last["target"], last["to"], last["ids"], last["result"]) == (
+        "tasks.move",
+        "L1",
+        "L3",
+        [task["id"]],
+        "ok",
+    )
+
+
+def test_a_move_needs_both_lists_to_be_writable(core, google, home):
+    mine = google.add_task("L2", title="mine")
+    agents = google.add_task("L1", title="the agent's")
+    for move, code in (
+        ({"list": "L2", "task": mine["id"], "to": "L1"}, "denied"),
+        ({"list": "L1", "task": agents["id"], "to": "L2"}, "denied"),
+        ({"list": "L1", "task": agents["id"], "to": "nowhere"}, "not_found"),
+        ({"list": "L1", "task": agents["id"], "to": "L1"}, "bad_request"),
+        ({"list": "L1", "task": agents["id"]}, "bad_request"),
+    ):
+        with pytest.raises(HuginnError) as caught:
+            core.call("write", "tasks", "tasks.move", move)
+        assert caught.value.code == code
+        assert audit_lines(home)[-1]["result"] == code
+    assert mine["id"] in google.tasks["L2"] and agents["id"] in google.tasks["L1"]
+    assert not [request for request in google.requests if request[0] == "POST"]
 
 
 def test_update_needs_something_to_change_and_a_real_date(core):
