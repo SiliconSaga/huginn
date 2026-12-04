@@ -95,6 +95,9 @@ class TasksAdapter:
 
     def describe(self, op: str, params: dict) -> dict:
         task, list_id = params.get("task"), params.get("list")
+        # A create names no existing task; a `task` sent with one is ignored, not recorded.
+        if op == "tasks.create":
+            task = None
         record = {
             "ids": [task] if isinstance(task, str) else [],
             "target": list_id if isinstance(list_id, str) else None,

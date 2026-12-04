@@ -24,8 +24,16 @@ def rows(entries: list[dict], list_title, task_title) -> list[tuple[str, ...]]:
     """
     # The log is a file anyone holding the account could have edited by hand,
     # so nothing in a line is trusted to have the right type.
+    def text(value) -> str | None:
+        return value if isinstance(value, str) and value else None
+
     entries = [
-        {**entry, "ids": [i for i in entry.get("ids") or [] if isinstance(i, str)]}
+        {
+            **{key: text(entry.get(key)) for key in ("at", "result", "adapter", "op")},
+            "target": text(entry.get("target")),
+            "to": text(entry.get("to")),
+            "ids": [i for i in ids if text(i)] if isinstance(ids := entry.get("ids"), list) else [],
+        }
         for entry in entries
     ]
     found = []
@@ -48,8 +56,8 @@ def rows(entries: list[dict], list_title, task_title) -> list[tuple[str, ...]]:
         found.append(
             (
                 local_time(entry.get("at")),
-                str(entry.get("result", "")),
-                f"{entry.get('adapter', '')} {entry.get('op', '')}".strip(),
+                entry["result"] or "",
+                f"{entry['adapter'] or ''} {entry['op'] or ''}".strip(),
                 what,
                 where,
             )
@@ -57,9 +65,22 @@ def rows(entries: list[dict], list_title, task_title) -> list[tuple[str, ...]]:
     return found
 
 
+def visible(cell: str) -> str:
+    """The cell with anything that is not a printable character written out as an escape.
+
+    An id or a title can hold a line break or a terminal control sequence,
+    which would otherwise draw false rows or wipe the screen.
+    """
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in cell
+    )
+
+
 def table(found: list[tuple[str, ...]]) -> str:
     if not found:
         return "The audit log is empty."
+    found = [tuple(visible(cell) for cell in row) for row in found]
     widths = [max(len(row[i]) for row in [COLUMNS, *found]) for i in range(len(COLUMNS))]
     lines = [COLUMNS, tuple("-" * width for width in widths), *found]
     return "\n".join(

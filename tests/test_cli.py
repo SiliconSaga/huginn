@@ -118,6 +118,25 @@ def test_audit_works_with_the_service_down_and_keeps_to_the_last_lines(
     assert len(lines) == 3 and "ok" in lines[2] and "T1" in lines[2] and "L1 -> L2" in lines[2]
 
 
+def test_audit_survives_damaged_lines_and_shows_control_characters_as_text(
+    tmp_path, monkeypatch, capsys
+):
+    audit_home(
+        tmp_path,
+        monkeypatch,
+        [
+            {"adapter": "tasks", "op": 3, "ids": 7, "target": ["L1"], "to": {}, "result": None},
+            {**MOVED, "to": "L2\n2026-01-01  ok  forged\x1b[2J", "result": "not_found"},
+            {**MOVED, "ids": ["T1", 5, None], "result": "ok"},
+        ],
+    )
+    assert cli.main(["audit", "--ids"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 5
+    assert "\\n2026-01-01  ok  forged\\x1b[2J" in lines[3]
+    assert "T1" in lines[4] and "L1 -> L2" in lines[4]
+
+
 def test_audit_of_an_empty_log_says_so(tmp_path, monkeypatch, capsys):
     audit_home(tmp_path, monkeypatch, [])
     assert cli.main(["audit", "--ids"]) == 0

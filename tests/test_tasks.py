@@ -222,6 +222,14 @@ def test_a_repeat_with_the_same_key_does_nothing_more(core, google, home):
     assert len(google.tasks["L1"]) == 1
 
 
+def test_the_audit_line_for_a_create_names_the_task_made_not_one_sent_along(core, home):
+    params = {"list": "L1", "title": "x", "task": "OLD"}
+    made = core.call("write", "tasks", "tasks.create", params)["task"]
+    assert audit_lines(home)[-1]["ids"] == [made["id"]]
+    core.call("write", "tasks", "tasks.create", {**params, "dry_run": True})
+    assert audit_lines(home)[-1]["ids"] == []
+
+
 def test_a_task_moves_between_two_writable_lists(core, tasks, google, home):
     google.lists["L3"] = "Sorted"
     google.tasks["L3"] = {}
