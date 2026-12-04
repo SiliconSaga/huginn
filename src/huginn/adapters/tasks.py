@@ -103,6 +103,11 @@ class TasksAdapter:
             record["to"] = params["to"] if isinstance(params.get("to"), str) else None
         return record
 
+    def made_ids(self, op: str, result: dict) -> list[str]:
+        """The id of a task a change created, for the audit line."""
+        made = result.get("task", {}).get("id") if op == "tasks.create" else None
+        return [made] if isinstance(made, str) else []
+
     def change(self, op: str, params: dict, dry_run: bool):
         list_id = _text(params, "list")
         if op == "tasks.move":

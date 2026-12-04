@@ -193,6 +193,17 @@ Every operation that changes something follows the same rules, whichever adapter
 - `idempotency_key: "<any text>"` makes a repeat safe: a second request with the same key inside a day returns the first result and does nothing more.
 - Each one, and each refusal, is a line in `audit.jsonl` in the state directory: time, token, adapter, operation, ids, target and result. Titles, subjects and bodies are never logged.
 
+`huginn audit` shows the latest lines as a table:
+
+```text
+when              result  op                what                     where
+----------------  ------  ----------------  -----------------------  --------------------------
+2026-12-03 19:25  ok      tasks tasks.move  Timed test task to move  Default List -> Agent test
+```
+
+- Times are in your own time zone. `--last 50` shows more lines than the usual 20.
+- With `huginn serve` running, list and task ids are replaced by their current titles, looked up as the table is drawn. An id is shown where a title cannot be found, and `--ids` shows ids throughout.
+
 ## The relay
 
 A Thunderbird extension cannot be reached from outside; it has to open the connection itself. Muninn opens a native-messaging port, Thunderbird starts `huginn.relay`, and the relay connects to the running Huginn and copies messages both ways. It holds no logic.

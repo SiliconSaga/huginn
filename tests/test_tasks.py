@@ -137,6 +137,7 @@ def test_create_update_complete_and_reopen(core, google, home):
         "write", "tasks", "tasks.create", {"list": "L1", "title": "Buy blinds", "due": "2026-12-01"}
     )["task"]
     assert created["title"] == "Buy blinds" and created["due"] == "2026-12-01"
+    assert audit_lines(home)[-1]["ids"] == [created["id"]]
     task = {"list": "L1", "task": created["id"]}
 
     updated = core.call("write", "tasks", "tasks.update", {**task, "notes": "bedroom", "due": None})
