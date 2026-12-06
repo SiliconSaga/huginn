@@ -100,7 +100,7 @@ Its operations are Muninn's, passed through unchanged: `accounts.list`, `folders
 | `tasks.create` | `list`, `title`; optional `notes`, `due`, `parent` | Write token |
 | `tasks.update` | `list`, `task`; any of `title`, `notes`, `due` | Write token. `due: null` clears the date |
 | `tasks.complete` | `list`, `task`; optional `completed: false` to reopen | Write token |
-| `tasks.move` | `list`, `task`, `to` (the list to move it to) | Write token. Both lists must be writable |
+| `tasks.move` | `list`, `task`, `to` (the list to move it to) | Write token. Both lists must be writable. A sub-task is refused: move its parent |
 
 - `list` and `task` are Google's ids, which stay the same for the life of the task.
 - `due` is a date such as `2026-12-15`. Google does not expose a time of day.

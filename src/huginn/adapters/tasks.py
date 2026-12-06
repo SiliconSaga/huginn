@@ -167,6 +167,12 @@ class TasksAdapter:
         if to == list_id:
             raise HuginnError("bad_request", "'to' must be a different list")
         self._check_writable(list_id, to)
+        # Google puts a moved task at the top level of the other list, which
+        # would quietly cut a sub-task loose from its parent.
+        if self._api.request("GET", self._task_path(list_id, task_id)).get("parent"):
+            raise HuginnError(
+                "bad_request", "that is a sub-task and cannot be moved on its own; move its parent"
+            )
         if dry_run:
             would = {"op": "tasks.move", "list": list_id, "task": task_id, "to": to}
             return {"dry_run": True, "would": would}

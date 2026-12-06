@@ -199,6 +199,13 @@ def cmd_call(args) -> int:
     return code
 
 
+def _count(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def cmd_audit(args) -> int:
     log = JsonLines(state.state_dir() / "audit.jsonl")
     entries = log.after(max(0, log.last_number - args.last), args.last)
@@ -269,7 +276,9 @@ def main(argv: list[str] | None = None) -> int:
     health.set_defaults(run=cmd_health)
 
     audit = sub.add_parser("audit", help="show the latest changes and refusals as a table")
-    audit.add_argument("--last", type=int, default=20, help="how many lines to show (default 20)")
+    audit.add_argument(
+        "--last", type=_count, default=20, help="how many lines to show (default 20)"
+    )
     audit.add_argument("--ids", action="store_true", help="show ids, without looking up names")
     audit.add_argument("--port", type=int)
     audit.set_defaults(run=cmd_audit)

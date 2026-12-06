@@ -255,6 +255,20 @@ def test_a_task_moves_between_two_writable_lists(core, tasks, google, home):
     )
 
 
+def test_a_sub_task_is_not_moved_away_from_its_parent(core, tasks, google):
+    google.lists["L3"] = "Sorted"
+    google.tasks["L3"] = {}
+    tasks._write_lists.add("Sorted")
+    parent = google.add_task("L1", title="parent")
+    child = google.add_task("L1", title="child", parent=parent["id"])
+    for extra in ({}, {"dry_run": True}):
+        with pytest.raises(HuginnError) as caught:
+            move = {"list": "L1", "task": child["id"], "to": "L3", **extra}
+            core.call("write", "tasks", "tasks.move", move)
+        assert caught.value.code == "bad_request"
+    assert child["id"] in google.tasks["L1"]
+
+
 def test_a_move_needs_both_lists_to_be_writable(core, google, home):
     mine = google.add_task("L2", title="mine")
     agents = google.add_task("L1", title="the agent's")

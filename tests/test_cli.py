@@ -137,6 +137,13 @@ def test_audit_survives_damaged_lines_and_shows_control_characters_as_text(
     assert "T1" in lines[4] and "L1 -> L2" in lines[4]
 
 
+def test_audit_refuses_to_show_no_lines(tmp_path, monkeypatch):
+    audit_home(tmp_path, monkeypatch, [{**MOVED, "result": "ok"}])
+    for count in ("0", "-3", "many"):
+        with pytest.raises(SystemExit):
+            cli.main(["audit", "--ids", "--last", count])
+
+
 def test_audit_of_an_empty_log_says_so(tmp_path, monkeypatch, capsys):
     audit_home(tmp_path, monkeypatch, [])
     assert cli.main(["audit", "--ids"]) == 0
