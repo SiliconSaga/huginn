@@ -126,5 +126,9 @@ class Core:
             # change has still happened, and a repeat with the same key must not make it twice.
             if key and not dry_run:
                 self._idempotency.put(stored_key, result)
+            # Something newly made has no id until now; record it so the line says what was made.
+            made = getattr(adapter, "made_ids", None)
+            if made is not None and not dry_run and not record.get("ids"):
+                record["ids"] = made(op, result)
             self._audit.append({**record, "result": "dry_run" if dry_run else "ok"})
             return result
